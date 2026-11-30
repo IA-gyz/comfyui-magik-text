@@ -821,7 +821,7 @@ class MagikTextEditor {
     }
     this.panelLabel = el("span", "magik-panels-label", "");
     const fitAll = el("button", null, "fit all");
-    fitAll.title = "Auto-fit every panel's height to its text";
+    fitAll.title = "Auto-fit all: resize every panel's height to fit its text (grows or shrinks, min 120 px per panel)";
     fitAll.addEventListener("click", () => {
       if (onAutofitAll) onAutofitAll();
     });
@@ -1116,7 +1116,7 @@ class MagikTextEditor {
     this.titleRow.appendChild(input);
     if (!this.autofitBtn) {
       this.autofitBtn = el("button", "magik-autofit", "fit");
-      this.autofitBtn.title = "Auto-fit this panel's height to its text";
+      this.autofitBtn.title = "Auto-fit: resize this panel's height to fit its text (grows or shrinks, min 120 px)";
       this.autofitBtn.addEventListener("click", () => this.autofit());
       this.titleRow.appendChild(this.autofitBtn);
     }
