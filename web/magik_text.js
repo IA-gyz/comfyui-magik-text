@@ -1441,33 +1441,73 @@ function setupPanelsNode(node) {
 
   let initialized = false;
   let lastCount = 0;
+  let lastPanelSlots = -1;
   const syncPanels = () => {
     reloadLinks();
     const n = getCount();
     firstEditor.setPanelsLabel(`${n} panel${n === 1 ? "" : "s"}`);
     textWidgets.forEach((widget, i) => setPanelVisible(widget, i < n));
-    const panelSlots = links.length > 0 ? MAX_PANELS : n;
-    const total = panelSlots + links.length;
-    while (node.outputs.length > total) node.removeOutput(node.outputs.length - 1);
-    while (node.outputs.length < panelSlots) {
-      const idx = node.outputs.length;
-      const title = titles[idx] ?? PANEL_NAMES[idx];
-      const out = node.addOutput(PANEL_NAMES[idx] ?? title, "STRING");
-      if (out) out.label = panelLabel(idx);
+
+    // Output layout: panel outputs 0..n-1, then one concat output per link at n+k.
+    // The backend returns values in the same order, so slot indices match the
+    // returned values positionally. Rebuild the outputs array in place — remapping
+    // existing links and dropping links whose slot disappeared — instead of only
+    // adding/removing at the end, so a connected concat output keeps its link when
+    // the panel count changes.
+    const oldOutputs = node.outputs ?? [];
+    const oldPanelSlots =
+      lastPanelSlots >= 0
+        ? lastPanelSlots
+        : links.length > 0 && oldOutputs.length - links.length >= MAX_PANELS
+          ? MAX_PANELS
+          : Math.max(0, oldOutputs.length - links.length);
+    const total = n + links.length;
+    const slotMap = new Map();
+    const newOutputs = new Array(total).fill(null);
+    for (let s = 0; s < oldOutputs.length; s++) {
+      let ns = -1;
+      if (s < oldPanelSlots) {
+        if (s < n) ns = s;
+      } else {
+        const k = s - oldPanelSlots;
+        if (k < links.length) ns = n + k;
+      }
+      if (ns >= 0) {
+        slotMap.set(s, ns);
+        newOutputs[ns] = oldOutputs[s];
+      } else if (oldOutputs[s]?.links?.length && node.graph?.removeLink) {
+        for (const id of [...oldOutputs[s].links]) node.graph.removeLink(id);
+      }
     }
-    for (let i = 0; i < panelSlots && i < node.outputs.length; i++) {
+    const graphLinks = node.graph?.links ?? {};
+    for (const id of Object.keys(graphLinks)) {
+      const link = graphLinks[id];
+      if (link.origin_id !== node.id) continue;
+      const ns = slotMap.get(link.origin_slot);
+      if (ns !== undefined) link.origin_slot = ns;
+    }
+    for (let i = 0; i < total; i++) {
+      if (!newOutputs[i]) {
+        newOutputs[i] =
+          i < n
+            ? { name: PANEL_NAMES[i], type: "STRING", links: null }
+            : { name: concatName(i - n), type: "STRING", links: null };
+      }
+      if ("slot_index" in newOutputs[i]) newOutputs[i].slot_index = i;
+    }
+    node.outputs = newOutputs;
+    for (let i = 0; i < n && i < node.outputs.length; i++) {
       const out = node.outputs[i];
       const label = out?.label || out?.name;
       if (label) {
         titles[i] = label.replace(/^\d+-/, "");
         if (editors[i]) editors[i].setPanelTitleValue(titles[i]);
+        out.name = PANEL_NAMES[i];
         out.label = panelLabel(i);
       }
     }
     links.forEach((link, k) => {
-      const idx = panelSlots + k;
-      if (node.outputs.length <= idx) node.addOutput(concatName(k), "STRING");
-      const out = node.outputs[idx];
+      const out = node.outputs[n + k];
       if (out) {
         out.name = concatName(k);
         out.label = concatLabel(link);
@@ -1495,6 +1535,7 @@ function setupPanelsNode(node) {
       node.setSize([w, cs[1]]);
     }
     lastCount = n;
+    lastPanelSlots = n;
     node.setDirtyCanvas(true, true);
     node.graph?.change?.();
   };
@@ -1537,11 +1578,15 @@ function setupPanelsNode(node) {
       console.warn("[magik-text] cannot close the last remaining panel");
       return;
     }
-    const connected =
-      node.isOutputConnected?.(i) ?? ((node.outputs[i]?.links?.length ?? 0) > 0);
-    if (connected) {
-      console.warn("[magik-text] cannot close panel: its output is connected");
-      return;
+    for (let j = i; j < n; j++) {
+      const connected =
+        node.isOutputConnected?.(j) ?? ((node.outputs[j]?.links?.length ?? 0) > 0);
+      if (connected) {
+        console.warn(
+          `[magik-text] cannot close panel ${i + 1}: the output of panel ${j + 1} is connected`
+        );
+        return;
+      }
     }
     try {
       for (let j = i; j < n - 1; j++) {

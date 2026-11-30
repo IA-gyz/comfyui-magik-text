@@ -18,7 +18,8 @@ and support for comments inside prompts.
   and title) as a new panel after the last one, up to 10 panels. Each panel also has
   a colored badge button labeled with the panel's index (1, 2, …): press and drag
   from one panel's badge onto another panel to concatenate them — the node gains a
-  new output labeled with the joined panel names (e.g. `bob + alice`) whose value is
+  new output, placed right after the last panel's output, labeled with the joined
+  panel names (e.g. `bob + alice`) whose value is
   the two panels' texts joined with a
   single space, computed live at queue time (comments stripped, panels beyond the
   count read as empty). Both concatenated panels then show the two badges side by

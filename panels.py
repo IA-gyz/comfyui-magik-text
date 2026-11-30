@@ -63,13 +63,34 @@ def parse_links(raw, max_links):
     return out
 
 
-def concat_outputs(links, texts, max_links):
-    """One output per link — the two texts joined with a single space, empty sides omitted — then empty strings up to ``max_links``."""
+def concat_values(links, texts, max_links):
+    """One value per link — the two texts joined with a single space, empty sides omitted."""
     out = []
     for a, b in parse_links(links, max_links):
         ta = texts[a] if 0 <= a < len(texts) else ""
         tb = texts[b] if 0 <= b < len(texts) else ""
         out.append(" ".join(part for part in (ta, tb) if part))
+    return out
+
+
+def concat_outputs(links, texts, max_links):
+    """``concat_values`` padded with empty strings up to ``max_links``."""
+    out = concat_values(links, texts, max_links)
     while len(out) < max_links:
         out.append("")
+    return out
+
+
+def node_outputs(count, links, texts, max_panels):
+    """Full node return value: the first ``count`` panel values, then one value per link.
+
+    Concatenation ``k`` lands at index ``count + k``, matching the frontend's output
+    slots, which are laid out as panels ``0..count-1`` followed by one slot per link.
+    The result is padded with empty strings to ``2 * max_panels`` so the output count
+    always matches the declared schema.
+    """
+    n = clamp_count(count, max_panels)
+    vals = panel_outputs(count, texts, max_panels)
+    out = vals[:n] + concat_values(links, vals, max_panels)
+    out += [""] * (2 * max_panels - len(out))
     return out

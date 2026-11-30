@@ -4,7 +4,7 @@ from pathlib import Path
 
 sys.path.insert(0, str(Path(__file__).resolve().parent.parent))
 
-from panels import clamp_count, concat_outputs, panel_outputs, parse_links
+from panels import clamp_count, concat_outputs, concat_values, node_outputs, panel_outputs, parse_links
 
 
 class TestClampCount(unittest.TestCase):
@@ -89,6 +89,32 @@ class TestConcatOutputs(unittest.TestCase):
         self.assertEqual(len(concat_outputs("[]", ["a"], 10)), 10)
         self.assertEqual(concat_outputs("[]", ["a"], 10), [""] * 10)
         self.assertEqual(len(concat_outputs("[[0, 1]]", ["a", "b"], 3)), 3)
+
+
+class TestConcatValues(unittest.TestCase):
+    def test_no_padding(self):
+        self.assertEqual(concat_values("[[0, 2]]", ["a", "b", "c"], 10), ["a c"])
+        self.assertEqual(concat_values("[]", ["a"], 10), [])
+
+
+class TestNodeOutputs(unittest.TestCase):
+    def test_concat_follows_the_panels(self):
+        # Compact layout: concat k sits at index count + k (matching the frontend
+        # slots), not at max_panels + k.
+        self.assertEqual(node_outputs(2, "[[0, 1]]", ["a", "b", "c"], 10), ["a", "b", "a b"] + [""] * 17)
+
+    def test_no_links(self):
+        self.assertEqual(node_outputs(3, "[]", ["a", "b", "c"], 10), ["a", "b", "c"] + [""] * 17)
+
+    def test_links_use_masked_values(self):
+        out = node_outputs(2, "[[1, 0], [0, 2]]", ["a", "b", "hidden"], 10)
+        self.assertEqual(out[:4], ["a", "b", "b a", "a"])
+        self.assertEqual(out[4:], [""] * 16)
+
+    def test_always_double_max_length(self):
+        self.assertEqual(len(node_outputs(1, "[]", ["a"], 10)), 20)
+        self.assertEqual(len(node_outputs(10, "[[0, 1]]", list("abcdefghij"), 10)), 20)
+        self.assertEqual(node_outputs(1, "[]", ["a"], 10), ["a"] + [""] * 19)
 
 
 if __name__ == "__main__":
