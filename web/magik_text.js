@@ -230,12 +230,16 @@ const CSS = `
 }
 .magik-title-row {
   flex: 0 0 auto;
+  display: flex;
+  align-items: center;
+  gap: calc(4px * var(--u));
   padding: calc(2px * var(--u)) calc(4px * var(--u));
   border-bottom: 1px solid var(--border-color, #333);
   background: var(--comfy-menu-bg, #262626);
 }
 .magik-panel-title {
-  width: 100%;
+  flex: 1 1 auto;
+  min-width: 0;
   box-sizing: border-box;
   background: transparent;
   color: #c586c0;
@@ -249,6 +253,20 @@ const CSS = `
   border-color: var(--border-color, #444);
   background: var(--comfy-input-bg, #383838);
   outline: none;
+}
+.magik-autofit {
+  flex: 0 0 auto;
+  background: transparent;
+  color: var(--fg-color, #ddd);
+  border: 1px solid transparent;
+  border-radius: calc(4px * var(--u));
+  font: calc(11px * var(--u))/1.6 monospace;
+  padding: 0 calc(6px * var(--u));
+  cursor: pointer;
+}
+.magik-autofit:hover {
+  background: var(--comfy-input-bg, #383838);
+  border-color: var(--border-color, #444);
 }
 .magik-text-editor.magik-nowrap .magik-body pre,
 .magik-text-editor.magik-nowrap .magik-body textarea {
@@ -795,17 +813,22 @@ class MagikTextEditor {
     this.uiScaleSlider = null;
   }
 
-  setMenuRow(onAdd) {
+  setMenuRow(onAdd, onAutofitAll) {
     this.menuRow = el("div", "magik-menu-row");
     if (this.uiScaleSlider) {
       const uiLabel = el("span", "magik-panels-label", "ui");
       this.menuRow.append(uiLabel, this.uiScaleSlider);
     }
     this.panelLabel = el("span", "magik-panels-label", "");
+    const fitAll = el("button", null, "fit all");
+    fitAll.title = "Auto-fit every panel's height to its text";
+    fitAll.addEventListener("click", () => {
+      if (onAutofitAll) onAutofitAll();
+    });
     const plus = el("button", null, "＋");
     plus.title = "Add a text panel (adds one output)";
     plus.addEventListener("click", onAdd);
-    this.menuRow.append(this.panelLabel, plus);
+    this.menuRow.append(this.panelLabel, fitAll, plus);
     this.root.insertBefore(this.menuRow, this.toolbar);
   }
 
@@ -1058,6 +1081,22 @@ class MagikTextEditor {
     }
   }
 
+  autofit() {
+    const ta = this.ta;
+    const wasCollapsed = this.collapsed;
+    if (wasCollapsed) this.root.classList.remove("magik-collapsed");
+    const chrome = [this.menuRow, this.toolbar, this.cardsRow, this.titleRow, this.handle]
+      .filter(Boolean)
+      .reduce((sum, e) => sum + e.offsetHeight, 0);
+    const prevHeight = ta.style.height;
+    ta.style.height = "0px";
+    const contentH = ta.scrollHeight;
+    ta.style.height = prevHeight;
+    if (wasCollapsed) this.root.classList.add("magik-collapsed");
+    this.setHeight(Math.max(MIN_HEIGHT, Math.ceil(contentH + chrome)), true);
+    if (this.onHeightChanged) this.onHeightChanged(true);
+  }
+
   setPanelTitle(title, onChange) {
     if (!this.titleRow) {
       this.titleRow = el("div", "magik-title-row");
@@ -1075,6 +1114,12 @@ class MagikTextEditor {
     });
     this.panelTitleInput = input;
     this.titleRow.appendChild(input);
+    if (!this.autofitBtn) {
+      this.autofitBtn = el("button", "magik-autofit", "fit");
+      this.autofitBtn.title = "Auto-fit this panel's height to its text";
+      this.autofitBtn.addEventListener("click", () => this.autofit());
+      this.titleRow.appendChild(this.autofitBtn);
+    }
   }
 
   setPanelTitleValue(title) {
@@ -1635,7 +1680,15 @@ function setupPanelsNode(node) {
   editors.forEach((editor) => {
     if (editor && editor !== firstEditor) editor.hideUiScaleControl();
   });
-  firstEditor.setMenuRow(() => setCount(getCount() + 1));
+  firstEditor.setMenuRow(
+    () => setCount(getCount() + 1),
+    () => {
+      const n = getCount();
+      editors.forEach((editor, i) => {
+        if (editor && i < n) editor.autofit();
+      });
+    }
+  );
 
   const origCallback = countWidget.callback;
   countWidget.callback = function (v) {
