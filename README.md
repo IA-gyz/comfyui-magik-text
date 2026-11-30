@@ -8,17 +8,20 @@ and support for comments inside prompts.
 - **Magik Text** (`Magik.Text`) — a multiline text box with a dynamic number of
   panels. Every panel is a full text editor (with cards, comments and
   highlighting) and has its own output. The node has a menu row at the very top
-  (above the first panel) holding the global UI-size slider, the panel count and
-  the ＋ add-panel button (the node's right-click menu can also add/remove
-  panels); each new panel adds one output, up to 10. Each panel has a prominent title row of
-  its own just under its toolbar. Each panel has its own ✕ close button; closing a panel
+  (above the first panel) holding the global UI-size slider, the panel count,
+  the `fit all` auto-fit button and the ＋ add-panel button (the node's
+  right-click menu can also add/remove panels); each new panel adds one output,
+  up to 10. Each panel has a prominent title row of
+  its own just under its toolbar, with a `fit` button on the right that
+  auto-sizes the panel's height to its text. Each panel has its own ✕ close button; closing a panel
   removes it and its output (values of the panels above shift up). A panel
   cannot be closed while its own output, or the output of any later panel (which would shift up), is connected. Each panel also has a ⧉ duplicate
   button; duplicating adds a copy of the panel (text, wildcards, collapsed state
   and title) as a new panel after the last one, up to 10 panels. Each panel also has
   a colored badge button labeled with the panel's index (1, 2, …): press and drag
   from one panel's badge onto another panel to concatenate them — the node gains a
-  new output labeled with the joined panel names (e.g. `bob + alice`) whose value is
+  new output, placed right after the last panel's output, labeled with the joined
+  panel names (e.g. `bob + alice`) whose value is
   the two panels' texts joined with a
   single space, computed live at queue time (comments stripped, panels beyond the
   count read as empty). Both concatenated panels then show the two badges side by
@@ -60,7 +63,9 @@ textarea. It provides:
 - word-wrap toggle, a per-panel font-size setting (`A−` / `A+` in the toolbar, default 24 px, min 8 px, no upper limit),
   a per-panel text alignment (`L` button cycles left / center / right) and a per-panel font color
   (the color picker in the toolbar),
-  and a per-panel height (drag the handle at the bottom of a panel, min 120 px, no upper limit).
+  and a per-panel height (drag the handle at the bottom of a panel, min 120 px, no upper limit,
+  or press the `fit` button on the panel's title row to grow/shrink the panel to fit its text;
+  `fit all` in the menu row does this for every panel at once).
   Font size, alignment, color, height, spellcheck and the word-wrap toggle are stored per panel in the node's properties, i.e. inside the
   workflow (so they travel with it, survive copy/paste, follow a panel when panels above it are closed, and are copied
   by the duplicate button). Values saved by older versions in local storage are imported once when such a workflow is
@@ -120,6 +125,23 @@ A `#` in the middle of a line (e.g. a hex color) is kept as-is. Only the
 comment text is removed; surrounding whitespace and newlines are preserved.
 The full text, comments included, is stored in the workflow, so you can keep
 commenting and uncommenting freely.
+
+## Changelog
+
+- **Auto-fit height buttons**: each panel's title row has a `fit` button on the
+  right that resizes the panel (grow or shrink) to fit its text, and the top
+  menu row has a `fit all` button that does this for every panel at once.
+- **Concat outputs are compact**: linking panels adds the joined output right
+  after the last panel instead of exposing all 10 panel slots (`3-text3`…
+  `10-text10`). Links survive panel add/remove/close, and old workflows using
+  the padded layout are migrated automatically on load.
+- Closing a panel is blocked while its own output **or any later panel's**
+  output is connected (their values shift up on close).
+- The **Magik Text 7x Concat** `delimiter` honors `\t` and `\n` anywhere in it
+  (e.g. `, \n`), not only when the whole delimiter is `\n`.
+- The test suite runs as documented below (`python -m unittest discover -s
+  tests`); `test_magik_text.py` now lives in `tests/` alongside the other
+  tests.
 
 ## Install
 

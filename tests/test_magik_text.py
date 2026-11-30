@@ -1,12 +1,12 @@
 """Tests for the node classes. ``comfy_api`` is stubbed so no ComfyUI install is needed."""
 
 import importlib.util
-import os
 import sys
 import types
 import unittest
+from pathlib import Path
 
-ROOT = os.path.abspath(os.path.join(os.path.dirname(__file__), ".."))
+ROOT = str(Path(__file__).resolve().parent.parent)
 
 
 def _load_module():
@@ -44,7 +44,7 @@ def _load_module():
     pkg = types.ModuleType("magik_text_pkg")
     pkg.__path__ = [ROOT]
     sys.modules["magik_text_pkg"] = pkg
-    spec = importlib.util.spec_from_file_location("magik_text_pkg.magik_text", os.path.join(ROOT, "magik_text.py"))
+    spec = importlib.util.spec_from_file_location("magik_text_pkg.magik_text", str(Path(ROOT) / "magik_text.py"))
     mod = importlib.util.module_from_spec(spec)
     sys.modules["magik_text_pkg.magik_text"] = mod
     spec.loader.exec_module(mod)
@@ -66,7 +66,9 @@ class MagikTextSchemaTests(unittest.TestCase):
         self.assertEqual(mt._collapse_names()[:2], ["collapse", "collapse2"])
 
     def test_output_layout_matches_frontend(self):
-        # 10 panel outputs, then 10 concat outputs: the JS addresses concat k at index 10 + k.
+        # The schema declares the maximum (10 panel + 10 concat outputs) so every
+        # output link stays valid; at runtime the JS lays slots out compactly as
+        # panels 0..count-1 followed by concat k at index count + k.
         self.assertEqual(len(self.out_ids), 2 * mt.PANEL_COUNT)
         self.assertEqual(self.out_ids[:2], ["text", "text2"])
         self.assertEqual(self.out_ids[mt.PANEL_COUNT : mt.PANEL_COUNT + 2], ["concat", "concat2"])
@@ -97,12 +99,27 @@ class MagikTextExecuteTests(unittest.TestCase):
         out = self.run_node(1, text="a", text2="hidden")
         self.assertEqual(out[1], "")
 
+    def test_concat_outputs_follow_the_panels(self):
+        # Compact layout: concat k sits at index count + k, not at PANEL_COUNT + k,
+        # so linking panels does not expose the unused panel outputs.
+        out = self.run_node(2, links="[[0,1]]", text="a", text2="b", text3="hidden")
+        self.assertEqual(out[0], "a")
+        self.assertEqual(out[1], "b")
+        self.assertEqual(out[2], "a b")
+        self.assertEqual(out[3:], tuple([""] * (2 * mt.PANEL_COUNT - 3)))
+
     def test_concat_links_use_masked_values(self):
         out = self.run_node(2, links="[[1,0],[0,2]]", text="a", text2="b", text3="hidden")
-        concat = out[mt.PANEL_COUNT :]
-        self.assertEqual(concat[0], "b a")
-        self.assertEqual(concat[1], "a")  # panel 3 is beyond count -> empty, no stray space
-        self.assertEqual(concat[2:], tuple([""] * (mt.PANEL_COUNT - 2)))
+        self.assertEqual(out[0], "a")
+        self.assertEqual(out[1], "b")
+        self.assertEqual(out[2], "b a")
+        self.assertEqual(out[3], "a")  # panel 3 is beyond count -> empty, no stray space
+        self.assertEqual(out[4:], tuple([""] * (2 * mt.PANEL_COUNT - 4)))
+
+    def test_no_links_means_only_count_outputs_are_nonempty(self):
+        out = self.run_node(3, text="a", text2="b", text3="c", text4="hidden")
+        self.assertEqual(out[:3], ("a", "b", "c"))
+        self.assertEqual(out[3:], tuple([""] * (2 * mt.PANEL_COUNT - 3)))
 
     def test_frontend_only_kwargs_are_ignored(self):
         out = self.run_node(1, text="a", collapse=True, wildcards=False, collapse2=True)

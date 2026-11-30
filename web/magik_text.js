@@ -230,12 +230,16 @@ const CSS = `
 }
 .magik-title-row {
   flex: 0 0 auto;
+  display: flex;
+  align-items: center;
+  gap: calc(4px * var(--u));
   padding: calc(2px * var(--u)) calc(4px * var(--u));
   border-bottom: 1px solid var(--border-color, #333);
   background: var(--comfy-menu-bg, #262626);
 }
 .magik-panel-title {
-  width: 100%;
+  flex: 1 1 auto;
+  min-width: 0;
   box-sizing: border-box;
   background: transparent;
   color: #c586c0;
@@ -249,6 +253,20 @@ const CSS = `
   border-color: var(--border-color, #444);
   background: var(--comfy-input-bg, #383838);
   outline: none;
+}
+.magik-autofit {
+  flex: 0 0 auto;
+  background: transparent;
+  color: var(--fg-color, #ddd);
+  border: 1px solid transparent;
+  border-radius: calc(4px * var(--u));
+  font: calc(11px * var(--u))/1.6 monospace;
+  padding: 0 calc(6px * var(--u));
+  cursor: pointer;
+}
+.magik-autofit:hover {
+  background: var(--comfy-input-bg, #383838);
+  border-color: var(--border-color, #444);
 }
 .magik-text-editor.magik-nowrap .magik-body pre,
 .magik-text-editor.magik-nowrap .magik-body textarea {
@@ -795,17 +813,22 @@ class MagikTextEditor {
     this.uiScaleSlider = null;
   }
 
-  setMenuRow(onAdd) {
+  setMenuRow(onAdd, onAutofitAll) {
     this.menuRow = el("div", "magik-menu-row");
     if (this.uiScaleSlider) {
       const uiLabel = el("span", "magik-panels-label", "ui");
       this.menuRow.append(uiLabel, this.uiScaleSlider);
     }
     this.panelLabel = el("span", "magik-panels-label", "");
+    const fitAll = el("button", null, "fit all");
+    fitAll.title = "Auto-fit all: resize every panel's height to fit its text (grows or shrinks, min 120 px per panel)";
+    fitAll.addEventListener("click", () => {
+      if (onAutofitAll) onAutofitAll();
+    });
     const plus = el("button", null, "＋");
     plus.title = "Add a text panel (adds one output)";
     plus.addEventListener("click", onAdd);
-    this.menuRow.append(this.panelLabel, plus);
+    this.menuRow.append(this.panelLabel, fitAll, plus);
     this.root.insertBefore(this.menuRow, this.toolbar);
   }
 
@@ -1058,6 +1081,22 @@ class MagikTextEditor {
     }
   }
 
+  autofit() {
+    const ta = this.ta;
+    const wasCollapsed = this.collapsed;
+    if (wasCollapsed) this.root.classList.remove("magik-collapsed");
+    const chrome = [this.menuRow, this.toolbar, this.cardsRow, this.titleRow, this.handle]
+      .filter(Boolean)
+      .reduce((sum, e) => sum + e.offsetHeight, 0);
+    const prevHeight = ta.style.height;
+    ta.style.height = "0px";
+    const contentH = ta.scrollHeight;
+    ta.style.height = prevHeight;
+    if (wasCollapsed) this.root.classList.add("magik-collapsed");
+    this.setHeight(Math.max(MIN_HEIGHT, Math.ceil(contentH + chrome)), true);
+    if (this.onHeightChanged) this.onHeightChanged(true);
+  }
+
   setPanelTitle(title, onChange) {
     if (!this.titleRow) {
       this.titleRow = el("div", "magik-title-row");
@@ -1075,6 +1114,12 @@ class MagikTextEditor {
     });
     this.panelTitleInput = input;
     this.titleRow.appendChild(input);
+    if (!this.autofitBtn) {
+      this.autofitBtn = el("button", "magik-autofit", "fit");
+      this.autofitBtn.title = "Auto-fit: resize this panel's height to fit its text (grows or shrinks, min 120 px)";
+      this.autofitBtn.addEventListener("click", () => this.autofit());
+      this.titleRow.appendChild(this.autofitBtn);
+    }
   }
 
   setPanelTitleValue(title) {
@@ -1441,33 +1486,73 @@ function setupPanelsNode(node) {
 
   let initialized = false;
   let lastCount = 0;
+  let lastPanelSlots = -1;
   const syncPanels = () => {
     reloadLinks();
     const n = getCount();
     firstEditor.setPanelsLabel(`${n} panel${n === 1 ? "" : "s"}`);
     textWidgets.forEach((widget, i) => setPanelVisible(widget, i < n));
-    const panelSlots = links.length > 0 ? MAX_PANELS : n;
-    const total = panelSlots + links.length;
-    while (node.outputs.length > total) node.removeOutput(node.outputs.length - 1);
-    while (node.outputs.length < panelSlots) {
-      const idx = node.outputs.length;
-      const title = titles[idx] ?? PANEL_NAMES[idx];
-      const out = node.addOutput(PANEL_NAMES[idx] ?? title, "STRING");
-      if (out) out.label = panelLabel(idx);
+
+    // Output layout: panel outputs 0..n-1, then one concat output per link at n+k.
+    // The backend returns values in the same order, so slot indices match the
+    // returned values positionally. Rebuild the outputs array in place — remapping
+    // existing links and dropping links whose slot disappeared — instead of only
+    // adding/removing at the end, so a connected concat output keeps its link when
+    // the panel count changes.
+    const oldOutputs = node.outputs ?? [];
+    const oldPanelSlots =
+      lastPanelSlots >= 0
+        ? lastPanelSlots
+        : links.length > 0 && oldOutputs.length - links.length >= MAX_PANELS
+          ? MAX_PANELS
+          : Math.max(0, oldOutputs.length - links.length);
+    const total = n + links.length;
+    const slotMap = new Map();
+    const newOutputs = new Array(total).fill(null);
+    for (let s = 0; s < oldOutputs.length; s++) {
+      let ns = -1;
+      if (s < oldPanelSlots) {
+        if (s < n) ns = s;
+      } else {
+        const k = s - oldPanelSlots;
+        if (k < links.length) ns = n + k;
+      }
+      if (ns >= 0) {
+        slotMap.set(s, ns);
+        newOutputs[ns] = oldOutputs[s];
+      } else if (oldOutputs[s]?.links?.length && node.graph?.removeLink) {
+        for (const id of [...oldOutputs[s].links]) node.graph.removeLink(id);
+      }
     }
-    for (let i = 0; i < panelSlots && i < node.outputs.length; i++) {
+    const graphLinks = node.graph?.links ?? {};
+    for (const id of Object.keys(graphLinks)) {
+      const link = graphLinks[id];
+      if (link.origin_id !== node.id) continue;
+      const ns = slotMap.get(link.origin_slot);
+      if (ns !== undefined) link.origin_slot = ns;
+    }
+    for (let i = 0; i < total; i++) {
+      if (!newOutputs[i]) {
+        newOutputs[i] =
+          i < n
+            ? { name: PANEL_NAMES[i], type: "STRING", links: null }
+            : { name: concatName(i - n), type: "STRING", links: null };
+      }
+      if ("slot_index" in newOutputs[i]) newOutputs[i].slot_index = i;
+    }
+    node.outputs = newOutputs;
+    for (let i = 0; i < n && i < node.outputs.length; i++) {
       const out = node.outputs[i];
       const label = out?.label || out?.name;
       if (label) {
         titles[i] = label.replace(/^\d+-/, "");
         if (editors[i]) editors[i].setPanelTitleValue(titles[i]);
+        out.name = PANEL_NAMES[i];
         out.label = panelLabel(i);
       }
     }
     links.forEach((link, k) => {
-      const idx = panelSlots + k;
-      if (node.outputs.length <= idx) node.addOutput(concatName(k), "STRING");
-      const out = node.outputs[idx];
+      const out = node.outputs[n + k];
       if (out) {
         out.name = concatName(k);
         out.label = concatLabel(link);
@@ -1495,6 +1580,7 @@ function setupPanelsNode(node) {
       node.setSize([w, cs[1]]);
     }
     lastCount = n;
+    lastPanelSlots = n;
     node.setDirtyCanvas(true, true);
     node.graph?.change?.();
   };
@@ -1537,11 +1623,15 @@ function setupPanelsNode(node) {
       console.warn("[magik-text] cannot close the last remaining panel");
       return;
     }
-    const connected =
-      node.isOutputConnected?.(i) ?? ((node.outputs[i]?.links?.length ?? 0) > 0);
-    if (connected) {
-      console.warn("[magik-text] cannot close panel: its output is connected");
-      return;
+    for (let j = i; j < n; j++) {
+      const connected =
+        node.isOutputConnected?.(j) ?? ((node.outputs[j]?.links?.length ?? 0) > 0);
+      if (connected) {
+        console.warn(
+          `[magik-text] cannot close panel ${i + 1}: the output of panel ${j + 1} is connected`
+        );
+        return;
+      }
     }
     try {
       for (let j = i; j < n - 1; j++) {
@@ -1590,7 +1680,15 @@ function setupPanelsNode(node) {
   editors.forEach((editor) => {
     if (editor && editor !== firstEditor) editor.hideUiScaleControl();
   });
-  firstEditor.setMenuRow(() => setCount(getCount() + 1));
+  firstEditor.setMenuRow(
+    () => setCount(getCount() + 1),
+    () => {
+      const n = getCount();
+      editors.forEach((editor, i) => {
+        if (editor && i < n) editor.autofit();
+      });
+    }
+  );
 
   const origCallback = countWidget.callback;
   countWidget.callback = function (v) {

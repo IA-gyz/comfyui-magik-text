@@ -1,7 +1,7 @@
 from comfy_api.latest import ComfyExtension, io
 
 from .comment_strip import strip_comments
-from .panels import concat_outputs, panel_outputs
+from .panels import node_outputs
 
 CATEGORY = "Magik/Text"
 TEXT_COUNT = 7
@@ -33,9 +33,12 @@ def _collapse_names():
 class MagikText(io.ComfyNode):
     """Multiline text with a dynamic number of panels/outputs.
 
-    The frontend shows ``count`` panels, each a text widget with its own output.
-    The schema declares the maximum (PANEL_COUNT) so every widget value and
-    output link stays valid. Panels beyond ``count`` output an empty string.
+    The frontend shows ``count`` panels, each a text widget with its own output,
+    followed by one concat output per link. The schema declares the maximum
+    (PANEL_COUNT) so every widget value and output link stays valid; the runtime
+    return value uses the compact layout (panels ``0..count-1``, then concat ``k``
+    at index ``count + k``, padded to ``2 * PANEL_COUNT``), matching those slots.
+    Panels beyond ``count`` output an empty string.
     """
 
     @classmethod
@@ -87,16 +90,15 @@ class MagikText(io.ComfyNode):
         )
 
     @classmethod
-    def execute(cls, count, text, text2, text3, text4, text5, text6, text7, text8, text9, text10,
-                wildcards, wildcards2, wildcards3, wildcards4, wildcards5,
-                wildcards6, wildcards7, wildcards8, wildcards9, wildcards10,
-                collapse, collapse2, collapse3, collapse4, collapse5,
-                collapse6, collapse7, collapse8, collapse9, collapse10,
+    def execute(cls, count=1, text="", text2="", text3="", text4="", text5="", text6="", text7="", text8="", text9="", text10="",
+                wildcards=True, wildcards2=True, wildcards3=True, wildcards4=True, wildcards5=True,
+                wildcards6=True, wildcards7=True, wildcards8=True, wildcards9=True, wildcards10=True,
+                collapse=False, collapse2=False, collapse3=False, collapse4=False, collapse5=False,
+                collapse6=False, collapse7=False, collapse8=False, collapse9=False, collapse10=False,
                 links="[]"):
         raw = (text, text2, text3, text4, text5, text6, text7, text8, text9, text10)
         stripped = [strip_comments(_clean(t)) for t in raw]
-        vals = panel_outputs(count, stripped, PANEL_COUNT)
-        return io.NodeOutput(*vals, *concat_outputs(links, vals, PANEL_COUNT))
+        return io.NodeOutput(*node_outputs(count, links, stripped, PANEL_COUNT))
 
 
 class MagikText7Concat(io.ComfyNode):
@@ -123,8 +125,9 @@ class MagikText7Concat(io.ComfyNode):
     def execute(cls, text1, text2, text3, text4, text5, text6, text7, delimiter):
         texts = [strip_comments(_clean(t)) for t in (text1, text2, text3, text4, text5, text6, text7)]
 
-        if delimiter in ("\\n", "\\\\n"):
-            delimiter = "\n"
+        delimiter = (
+            delimiter.replace("\\\\n", "\n").replace("\\\\t", "\t").replace("\\n", "\n").replace("\\t", "\t")
+        )
 
         concat = delimiter.join(texts)
         return io.NodeOutput(*texts, concat)
