@@ -122,6 +122,20 @@ comment text is removed; surrounding whitespace and newlines are preserved.
 The full text, comments included, is stored in the workflow, so you can keep
 commenting and uncommenting freely.
 
+## Changelog
+
+- **Concat outputs are compact**: linking panels adds the joined output right
+  after the last panel instead of exposing all 10 panel slots (`3-text3`…
+  `10-text10`). Links survive panel add/remove/close, and old workflows using
+  the padded layout are migrated automatically on load.
+- Closing a panel is blocked while its own output **or any later panel's**
+  output is connected (their values shift up on close).
+- The **Magik Text 7x Concat** `delimiter` honors `\t` and `\n` anywhere in it
+  (e.g. `, \n`), not only when the whole delimiter is `\n`.
+- The test suite runs as documented below (`python -m unittest discover -s
+  tests`); `test_magik_text.py` now lives in `tests/` alongside the other
+  tests.
+
 ## Install
 
 Clone into ComfyUI's `custom_nodes` directory:
