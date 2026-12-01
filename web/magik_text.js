@@ -1541,7 +1541,6 @@ function setupPanelsNode(node) {
 
   let initialized = false;
   let lastCount = 0;
-  let lastPanelSlots = -1;
   const syncPanels = () => {
     reloadLinks();
     const n = getCount();
@@ -1550,52 +1549,56 @@ function setupPanelsNode(node) {
 
     // Output layout: panel outputs 0..n-1, then one concat output per link at n+k.
     // The backend returns values in the same order, so slot indices match the
-    // returned values positionally. Rebuild the outputs array in place — remapping
-    // existing links and dropping links whose slot disappeared — instead of only
-    // adding/removing at the end, so a connected concat output keeps its link when
-    // the panel count changes.
-    const oldOutputs = node.outputs ?? [];
-    const oldPanelSlots =
-      lastPanelSlots >= 0
-        ? lastPanelSlots
-        : links.length > 0 && oldOutputs.length - links.length >= MAX_PANELS
-          ? MAX_PANELS
-          : Math.max(0, oldOutputs.length - links.length);
-    const total = n + links.length;
-    const slotMap = new Map();
-    const newOutputs = new Array(total).fill(null);
-    for (let s = 0; s < oldOutputs.length; s++) {
-      let ns = -1;
-      if (s < oldPanelSlots) {
-        if (s < n) ns = s;
-      } else {
-        const k = s - oldPanelSlots;
-        if (k < links.length) ns = n + k;
+    // returned values positionally.
+    const desiredNames = [];
+    for (let i = 0; i < n; i++) desiredNames.push(PANEL_NAMES[i]);
+    for (let k = 0; k < links.length; k++) desiredNames.push(concatName(k));
+    const total = desiredNames.length;
+
+    const oldOutputs = [...(node.outputs ?? [])];
+    const matches =
+      oldOutputs.length === total && oldOutputs.every((o, i) => o && o.name === desiredNames[i]);
+    if (!matches) {
+      // Rebuild the outputs only when the layout actually differs (e.g. after a
+      // panel add/remove or a legacy padded layout). When it already matches —
+      // the common case after a browser refresh — the slots and all their links
+      // are left completely untouched. Existing slots are matched by NAME (not
+      // position, which an early sync with default widget values can get wrong),
+      // new slots are created via addOutput so they are real slot objects, and
+      // existing links are remapped by the old slot's name.
+      for (let s = oldOutputs.length - 1; s >= 0; s--) {
+        const name = oldOutputs[s]?.name;
+        if (name && !desiredNames.includes(name)) node.removeOutput(s);
       }
-      if (ns >= 0) {
-        slotMap.set(s, ns);
-        newOutputs[ns] = oldOutputs[s];
-      } else if (oldOutputs[s]?.links?.length && node.graph?.removeLink) {
-        for (const id of [...oldOutputs[s].links]) node.graph.removeLink(id);
+      while (node.outputs.length < total) node.addOutput("", "STRING");
+      const placed = new Set();
+      const newOutputs = new Array(total).fill(null);
+      node.outputs.forEach((o, s) => {
+        const i = o?.name ? desiredNames.indexOf(o.name) : -1;
+        if (i >= 0 && !newOutputs[i] && !placed.has(s)) {
+          newOutputs[i] = o;
+          placed.add(s);
+        }
+      });
+      const blanks = node.outputs.filter((o, s) => !placed.has(s));
+      for (let i = 0; i < total; i++) {
+        if (!newOutputs[i]) newOutputs[i] = blanks.shift();
+      }
+      for (let i = 0; i < total; i++) newOutputs[i].name = desiredNames[i];
+      node.outputs = newOutputs;
+      const graphLinks = node.graph?.links ?? {};
+      for (const id of Object.keys(graphLinks)) {
+        const link = graphLinks[id];
+        if (link.origin_id !== node.id) continue;
+        const oldName = oldOutputs[link.origin_slot]?.name;
+        const ns = oldName ? desiredNames.indexOf(oldName) : -1;
+        if (ns >= 0) link.origin_slot = ns;
+      }
+      for (let i = 0; i < node.outputs.length; i++) {
+        const o = node.outputs[i];
+        if (o && "slot_index" in o) o.slot_index = i;
       }
     }
-    const graphLinks = node.graph?.links ?? {};
-    for (const id of Object.keys(graphLinks)) {
-      const link = graphLinks[id];
-      if (link.origin_id !== node.id) continue;
-      const ns = slotMap.get(link.origin_slot);
-      if (ns !== undefined) link.origin_slot = ns;
-    }
-    for (let i = 0; i < total; i++) {
-      if (!newOutputs[i]) {
-        newOutputs[i] =
-          i < n
-            ? { name: PANEL_NAMES[i], type: "STRING", links: null }
-            : { name: concatName(i - n), type: "STRING", links: null };
-      }
-      if ("slot_index" in newOutputs[i]) newOutputs[i].slot_index = i;
-    }
-    node.outputs = newOutputs;
     for (let i = 0; i < n && i < node.outputs.length; i++) {
       const out = node.outputs[i];
       const label = out?.label || out?.name;
@@ -1635,7 +1638,6 @@ function setupPanelsNode(node) {
       node.setSize([w, cs[1]]);
     }
     lastCount = n;
-    lastPanelSlots = n;
     node.setDirtyCanvas(true, true);
     node.graph?.change?.();
   };
