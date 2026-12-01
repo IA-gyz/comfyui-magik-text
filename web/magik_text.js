@@ -10,7 +10,7 @@ const CARDS_KEY = "magik-text.cards.v1";
 const CARDS_EVENT = "magik-text-cards-changed";
 const UI_SCALE_KEY = "magik-text.ui-scale.v1";
 const UI_SCALE_EVENT = "magik-text-ui-scale-changed";
-const UI_SCALE_STEPS = [0.75, 0.85, 1, 1.15, 1.3, 1.5, 1.75, 2];
+const UI_SCALE_STEPS = [0.75, 0.85, 1, 1.15, 1.3, 1.5, 1.75, 2, 3, 4, 5, 6, 7, 8, 9, 10];
 
 const TEXT_FIELDS = {
   "Magik.Text7Concat": ["text1", "text2", "text3", "text4", "text5", "text6", "text7"],
@@ -1110,6 +1110,38 @@ class MagikTextEditor {
     if (this.onHeightChanged) this.onHeightChanged(true);
   }
 
+  fitText() {
+    const ta = this.ta;
+    const wasCollapsed = this.collapsed;
+    if (wasCollapsed) this.root.classList.remove("magik-collapsed");
+    const avail = this.body.offsetHeight;
+    const measure = () => {
+      const prev = ta.style.height;
+      ta.style.height = "0px";
+      const h = ta.scrollHeight;
+      ta.style.height = prev;
+      return h;
+    };
+    let lo = 8;
+    let hi = Math.max(8, Math.ceil(avail / (1.5 * uiScale)) + 2);
+    this.setFontSize(lo, false);
+    let best = lo;
+    if (measure() <= avail) {
+      while (lo < hi) {
+        const mid = Math.ceil((lo + hi) / 2);
+        this.setFontSize(mid, false);
+        if (measure() <= avail) {
+          best = mid;
+          lo = mid;
+        } else {
+          hi = mid - 1;
+        }
+      }
+    }
+    this.setFontSize(best, true);
+    if (wasCollapsed) this.root.classList.add("magik-collapsed");
+  }
+
   setPanelTitle(title, onChange) {
     if (!this.titleRow) {
       this.titleRow = el("div", "magik-title-row");
@@ -1128,10 +1160,13 @@ class MagikTextEditor {
     this.panelTitleInput = input;
     this.titleRow.appendChild(input);
     if (!this.autofitBtn) {
-      this.autofitBtn = el("button", "magik-autofit", "fit");
-      this.autofitBtn.title = "Auto-fit: resize this panel's height to fit its text (grows or shrinks, min 120 px)";
+      this.autofitBtn = el("button", "magik-autofit", "Fit Panel");
+      this.autofitBtn.title = "Fit Panel: resize this panel's height to fit its text (grows or shrinks, min 120 px)";
       this.autofitBtn.addEventListener("click", () => this.autofit());
-      this.titleRow.appendChild(this.autofitBtn);
+      this.fitTextBtn = el("button", "magik-autofit", "Fit Text");
+      this.fitTextBtn.title = "Fit Text: adjust this panel's font size so the text fits the panel height without scrolling";
+      this.fitTextBtn.addEventListener("click", () => this.fitText());
+      this.titleRow.append(this.autofitBtn, this.fitTextBtn);
     }
   }
 
