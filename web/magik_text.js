@@ -594,7 +594,14 @@ class MagikTextEditor {
     this.uiScaleSlider.value = String(uiScaleStepIndex(uiScale));
     this.uiScaleSlider.className = "magik-ui-slider";
     this.uiScaleSlider.title = `UI size of all panels — global setting (currently ${uiPct})`;
-    this.uiScaleSlider.addEventListener("input", () => setUiScaleStep(parseInt(this.uiScaleSlider.value, 10)));
+    this.uiScaleSlider.addEventListener("input", () => {
+      // While dragging, only update the label — applying the scale re-lays out
+      // every panel on every tick and flickers. The resize is applied on release.
+      const idx = Math.min(UI_SCALE_STEPS.length - 1, Math.max(0, parseInt(this.uiScaleSlider.value, 10) || 0));
+      const pct = `${Math.round(UI_SCALE_STEPS[idx] * 100)}%`;
+      this.uiScaleSlider.title = `UI size of all panels — global setting (currently ${pct})`;
+    });
+    this.uiScaleSlider.addEventListener("change", () => setUiScaleStep(parseInt(this.uiScaleSlider.value, 10)));
     this.alignBtn = el("button", "magik-align", "L");
     this.alignBtn.title = "Text alignment: click to cycle left / center / right";
     this.alignBtn.addEventListener("click", () => {

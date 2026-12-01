@@ -74,7 +74,9 @@ textarea. It provides:
   by the duplicate button). Values saved by older versions in local storage are imported once when such a workflow is
   loaded. There is also a global UI size setting
   (the `ui` slider in the menu row at the top of the node, stepping through
-  75% / 85% / 100% / 115% / 130% / 150% / 175% / 200% / 300% / 400% / … / 1000%): one global value for all panels that scales the whole panel UI
+  75% / 85% / 100% / 115% / 130% / 150% / 175% / 200% / 300% / 400% / … / 1000%;
+  the new size is applied when the slider is released — while dragging, only the
+  label updates, so rescaling does not flicker): one global value for all panels that scales the whole panel UI
   (toolbar, cards, text and handle) at once through a single CSS variable, so every editor scales
   identically and panel heights / node layout stay unchanged (no gaps between panels). The one exception is very
   large UI sizes: a panel's height never drops below its (scaled) toolbar/title/cards plus a small text area, so it grows
@@ -131,6 +133,9 @@ commenting and uncommenting freely.
 
 ## Changelog
 
+- **UI-scale slider no longer flickers while dragging**: the new scale is
+  applied only when the slider is released (`change`); during the drag only the
+  percentage label updates.
 - **Panels are never too short to reach the resize handle**: a panel's height
   is now at least its (UI-scaled) menu/toolbar/cards/title rows plus a small
   text area, and the node grows to fit on creation — previously a freshly
