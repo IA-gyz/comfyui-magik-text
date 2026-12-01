@@ -133,6 +133,9 @@ commenting and uncommenting freely.
 
 ## Changelog
 
+- **Output links survive a browser refresh**: the output-slot rebuild now
+  matches slots by name and does nothing when the saved layout already matches,
+  so reloads no longer disconnect links.
 - **UI-scale slider no longer flickers while dragging**: the new scale is
   applied only when the slider is released (`change`); during the drag only the
   percentage label updates.
