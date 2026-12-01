@@ -12,8 +12,10 @@ and support for comments inside prompts.
   the `fit all` auto-fit button and the ＋ add-panel button (the node's
   right-click menu can also add/remove panels); each new panel adds one output,
   up to 10. Each panel has a prominent title row of
-  its own just under its toolbar, with a `fit` button on the right that
-  auto-sizes the panel's height to its text. Each panel has its own ✕ close button; closing a panel
+  its own just under its toolbar, with `Fit Panel` and `Fit Text` buttons on the
+  right: `Fit Panel` auto-sizes the panel's height to its text, `Fit Text`
+  adjusts the panel's font size so the text fits the panel height without
+  scrolling. Each panel has its own ✕ close button; closing a panel
   removes it and its output (values of the panels above shift up). A panel
   cannot be closed while its own output, or the output of any later panel (which would shift up), is connected. Each panel also has a ⧉ duplicate
   button; duplicating adds a copy of the panel (text, wildcards, collapsed state
@@ -64,14 +66,15 @@ textarea. It provides:
   a per-panel text alignment (`L` button cycles left / center / right) and a per-panel font color
   (the color picker in the toolbar),
   and a per-panel height (drag the handle at the bottom of a panel, min 120 px, no upper limit,
-  or press the `fit` button on the panel's title row to grow/shrink the panel to fit its text;
-  `fit all` in the menu row does this for every panel at once).
+  or press `Fit Panel` on the panel's title row to grow/shrink the panel to fit its text;
+  `fit all` in the menu row does this for every panel at once. `Fit Text` on the title row
+  instead sets the font size so the text best fits the current panel height with no scrolling).
   Font size, alignment, color, height, spellcheck and the word-wrap toggle are stored per panel in the node's properties, i.e. inside the
   workflow (so they travel with it, survive copy/paste, follow a panel when panels above it are closed, and are copied
   by the duplicate button). Values saved by older versions in local storage are imported once when such a workflow is
   loaded. There is also a global UI size setting
   (the `ui` slider in the menu row at the top of the node, stepping through
-  75% / 85% / 100% / 115% / 130% / 150% / 175% / 200%): one global value for all panels that scales the whole panel UI
+  75% / 85% / 100% / 115% / 130% / 150% / 175% / 200% / 300% / 400% / … / 1000%): one global value for all panels that scales the whole panel UI
   (toolbar, cards, text and handle) at once through a single CSS variable, so every editor scales
   identically and panel heights / node layout stay unchanged (no gaps between panels). The one exception is very
   large UI sizes: a panel's height never drops below its (scaled) toolbar/title/cards plus a small text area, so it grows
@@ -132,9 +135,11 @@ commenting and uncommenting freely.
   is now at least its (UI-scaled) menu/toolbar/cards/title rows plus a small
   text area, and the node grows to fit on creation — previously a freshly
   created node/panel could clip the bottom handle.
-- **Auto-fit height buttons**: each panel's title row has a `fit` button on the
-  right that resizes the panel (grow or shrink) to fit its text, and the top
-  menu row has a `fit all` button that does this for every panel at once.
+- **Auto-fit buttons**: each panel's title row has `Fit Panel` (resizes the
+  panel, grow or shrink, to fit its text) and `Fit Text` (sets the panel's font
+  size so the text fits the current panel height without scrolling) on the
+  right; the top menu row has a `fit all` button that fits every panel's height
+  at once. The global `ui` slider now goes up to 1000% (was 200%).
 - **Concat outputs are compact**: linking panels adds the joined output right
   after the last panel instead of exposing all 10 panel slots (`3-text3`…
   `10-text10`). Links survive panel add/remove/close, and old workflows using
