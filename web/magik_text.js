@@ -3,6 +3,7 @@ import { app } from "../../scripts/app.js";
 const EDITOR_HEIGHT = 200;
 const MIN_HEIGHT = 120;
 const COLLAPSED_HEIGHT = 48;
+const MIN_BODY_HEIGHT = 48;
 const DEFAULT_FONT_SIZE = 24;
 const INDENT = "  ";
 const CARDS_KEY = "magik-text.cards.v1";
@@ -936,10 +937,21 @@ class MagikTextEditor {
     this.applyHeight();
   }
 
+  chromeHeight() {
+    return [this.menuRow, this.toolbar, this.cardsRow, this.titleRow, this.handle]
+      .filter(Boolean)
+      .reduce((sum, e) => sum + e.offsetHeight, 0);
+  }
+
   currentHeight() {
-    if (!this.collapsed) return this.height;
-    const menuHeight = this.menuRow ? this.menuRow.offsetHeight : 0;
-    return COLLAPSED_HEIGHT + (menuHeight > 0 ? menuHeight : 0);
+    if (this.collapsed) {
+      const menuHeight = this.menuRow ? this.menuRow.offsetHeight : 0;
+      return COLLAPSED_HEIGHT + (menuHeight > 0 ? menuHeight : 0);
+    }
+    // Never shorter than the chrome (menu/toolbar/cards/title/handle) plus a
+    // small text area, so the resize handle is always visible and hittable —
+    // even at large UI scales or right after node/panel creation.
+    return Math.max(this.height, this.chromeHeight() + MIN_BODY_HEIGHT);
   }
 
   setConnected(v) {
@@ -1046,6 +1058,9 @@ class MagikTextEditor {
     this.root.style.setProperty("--comfy-widget-height", `${h}px`);
     this.root.style.setProperty("--comfy-widget-min-height", `${h}px`);
     this.root.style.setProperty("--comfy-widget-max-height", `${h}px`);
+    // The wrapper may not be sized yet (fresh node/panel), so also enforce the
+    // height on the element itself; height:100% still wins when the wrapper is.
+    this.root.style.minHeight = `${h}px`;
   }
 
   applyUiScale() {
@@ -1085,15 +1100,13 @@ class MagikTextEditor {
     const ta = this.ta;
     const wasCollapsed = this.collapsed;
     if (wasCollapsed) this.root.classList.remove("magik-collapsed");
-    const chrome = [this.menuRow, this.toolbar, this.cardsRow, this.titleRow, this.handle]
-      .filter(Boolean)
-      .reduce((sum, e) => sum + e.offsetHeight, 0);
+    const chrome = this.chromeHeight();
     const prevHeight = ta.style.height;
     ta.style.height = "0px";
     const contentH = ta.scrollHeight;
     ta.style.height = prevHeight;
     if (wasCollapsed) this.root.classList.add("magik-collapsed");
-    this.setHeight(Math.max(MIN_HEIGHT, Math.ceil(contentH + chrome)), true);
+    this.setHeight(Math.max(MIN_HEIGHT, chrome + MIN_BODY_HEIGHT, Math.ceil(contentH + chrome)), true);
     if (this.onHeightChanged) this.onHeightChanged(true);
   }
 
@@ -1573,7 +1586,7 @@ function setupPanelsNode(node) {
     const w = Math.max(cur[0], cs[0]);
     if (!initialized) {
       initialized = true;
-      if (!node.graph) node.setSize([w, cs[1]]);
+      node.setSize([w, Math.max(cur[1], cs[1])]);
     } else if (n > lastCount) {
       node.setSize([w, Math.max(cur[1], cs[1])]);
     } else if (n < lastCount) {
