@@ -128,6 +128,10 @@ commenting and uncommenting freely.
 
 ## Changelog
 
+- **Panels are never too short to reach the resize handle**: a panel's height
+  is now at least its (UI-scaled) menu/toolbar/cards/title rows plus a small
+  text area, and the node grows to fit on creation — previously a freshly
+  created node/panel could clip the bottom handle.
 - **Auto-fit height buttons**: each panel's title row has a `fit` button on the
   right that resizes the panel (grow or shrink) to fit its text, and the top
   menu row has a `fit all` button that does this for every panel at once.
