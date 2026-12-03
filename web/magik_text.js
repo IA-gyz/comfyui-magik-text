@@ -307,8 +307,7 @@ const CSS = `
 }
 .magik-text-editor.magik-collapsed .magik-body,
 .magik-text-editor.magik-collapsed .magik-cards,
-.magik-text-editor.magik-collapsed .magik-resize-handle,
-.magik-text-editor.magik-collapsed .magik-title-row {
+.magik-text-editor.magik-collapsed .magik-resize-handle {
   display: none;
 }
 .magik-text-editor.magik-collapsed {
@@ -952,8 +951,9 @@ class MagikTextEditor {
 
   currentHeight() {
     if (this.collapsed) {
-      const menuHeight = this.menuRow ? this.menuRow.offsetHeight : 0;
-      return COLLAPSED_HEIGHT + (menuHeight > 0 ? menuHeight : 0);
+      // Collapsed keeps the menu row (first panel), toolbar and title row, so
+      // the height follows the scaled chrome instead of being a fixed sliver.
+      return Math.max(COLLAPSED_HEIGHT, this.chromeHeight());
     }
     // Never shorter than the chrome (menu/toolbar/cards/title/handle) plus a
     // small text area, so the resize handle is always visible and hittable —

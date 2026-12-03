@@ -100,8 +100,9 @@ textarea. It provides:
   corresponding output slot to `<index>-<title>` (1-based index, e.g. `3-bob`; the
   output's internal name stays `text`, `text2`, …).
 - **collapsible panels**: the `▾` button in each panel's toolbar collapses the
-  panel (only the toolbar stays visible, the node shrinks accordingly; the
-  collapsed row is highlighted and clicking it expands the panel again). The
+  panel (only the toolbar and title row stay visible, sized to the scaled UI,
+  not a fixed sliver; the node shrinks accordingly; the collapsed row is
+  highlighted and clicking it expands the panel again). The
   state is stored per panel in the workflow and restored on reload / tab switch.
 
 ## Comments
@@ -133,6 +134,9 @@ commenting and uncommenting freely.
 
 ## Changelog
 
+- **Collapsed panels are no longer a thin sliver**: the title row stays
+  visible when collapsed and the collapsed height follows the scaled chrome
+  (menu row + toolbar + title row, min 48 px) instead of a fixed 48 px.
 - **Output links survive a browser refresh**: the output-slot rebuild now
   matches slots by name and does nothing when the saved layout already matches,
   so reloads no longer disconnect links.
