@@ -8,8 +8,8 @@ const DEFAULT_FONT_SIZE = 24;
 const INDENT = "  ";
 const CARDS_KEY = "magik-text.cards.v1";
 const CARDS_EVENT = "magik-text-cards-changed";
-const UI_SCALE_KEY = "magik-text.ui-scale.v1";
-const UI_SCALE_EVENT = "magik-text-ui-scale-changed";
+const UI_SCALE_KEY = "magik-text.ui-scale.v1"; // legacy global key, imported once per node
+const UI_SCALE_PROP = "magik-ui-scale"; // per-node property, travels with the workflow
 const UI_SCALE_STEPS = [0.75, 0.85, 1, 1.15, 1.3, 1.5, 1.75, 2, 3, 4, 5, 6, 7, 8, 9, 10];
 
 const TEXT_FIELDS = {
@@ -25,11 +25,8 @@ const panelsControls = new WeakMap();
 const TOKEN_RE = /(\/\*[\s\S]*?(?:\*\/|$))|((?:^|\n)[ \t\r]*)(#[^\n]*)|(\([^()\n]*:-?\d+(?:\.\d+)?\))|(\[[^\]\n]*(?:\||:\d)[^\]\n]*\])|(<[^<>\n]+>)/g;
 
 const CSS = `
-:root {
-  --magik-ui-scale: 1;
-}
 .magik-text-editor {
-  --u: var(--magik-ui-scale, 1);
+  --u: 1;
   position: relative;
   display: flex;
   flex-direction: column;
@@ -507,14 +504,9 @@ function loadUiScale() {
   return 1;
 }
 
-let uiScale = loadUiScale();
-
-function saveUiScale() {
-  try {
-    localStorage.setItem(UI_SCALE_KEY, String(uiScale));
-  } catch {}
-  window.dispatchEvent(new CustomEvent(UI_SCALE_EVENT));
-}
+// Fallback for nodes that have no per-node scale yet: the old global value.
+const FALLBACK_UI_SCALE = loadUiScale();
+const uiScaleConfigured = new WeakMap(); // node -> re-apply callback (after workflow load)
 
 function uiScaleStepIndex(v) {
   let best = 0;
@@ -524,10 +516,36 @@ function uiScaleStepIndex(v) {
   return best;
 }
 
-function setUiScaleStep(i) {
-  const idx = Math.min(UI_SCALE_STEPS.length - 1, Math.max(0, Math.round(Number(i)) || 0));
-  uiScale = UI_SCALE_STEPS[idx];
-  saveUiScale();
+function nodeUiScale(node) {
+  const p = node?.properties?.[UI_SCALE_PROP];
+  return Number.isFinite(p) && p > 0 ? p : FALLBACK_UI_SCALE;
+}
+
+function saveNodeUiScale(node, v) {
+  try {
+    node.properties = node.properties || {};
+    node.properties[UI_SCALE_PROP] = v;
+  } catch {}
+}
+
+// One UI scale per node: stored in the node's properties (so it travels with the
+// workflow) and applied to that node's editors only.
+function makeUiScaleController(node, getEditors) {
+  const setStep = (i) => {
+    const idx = Math.min(UI_SCALE_STEPS.length - 1, Math.max(0, Math.round(Number(i)) || 0));
+    saveNodeUiScale(node, UI_SCALE_STEPS[idx]);
+    for (const e of getEditors()) if (e) e.applyUiScale();
+  };
+  const applyAll = () => {
+    for (const e of getEditors()) {
+      if (!e) continue;
+      e.uiScaleFn = () => nodeUiScale(node);
+      e.onUiScaleStep = setStep;
+    }
+    for (const e of getEditors()) if (e) e.applyUiScale();
+  };
+  applyAll();
+  uiScaleConfigured.set(node, applyAll);
 }
 
 function el(tag, className, text) {
@@ -585,23 +603,25 @@ class MagikTextEditor {
     const fontUp = el("button", null, "A+");
     fontUp.title = "Increase font size";
     fontUp.addEventListener("click", () => this.setFontSize(this.fontSize + 1));
-    const uiPct = `${Math.round(uiScale * 100)}%`;
+    const uiPct = `${Math.round(this.getUiScale() * 100)}%`;
     this.uiScaleSlider = document.createElement("input");
     this.uiScaleSlider.type = "range";
     this.uiScaleSlider.min = "0";
     this.uiScaleSlider.max = String(UI_SCALE_STEPS.length - 1);
     this.uiScaleSlider.step = "1";
-    this.uiScaleSlider.value = String(uiScaleStepIndex(uiScale));
+    this.uiScaleSlider.value = String(uiScaleStepIndex(this.getUiScale()));
     this.uiScaleSlider.className = "magik-ui-slider";
-    this.uiScaleSlider.title = `UI size of all panels — global setting (currently ${uiPct})`;
+    this.uiScaleSlider.title = `UI size of this node (currently ${uiPct})`;
     this.uiScaleSlider.addEventListener("input", () => {
       // While dragging, only update the label — applying the scale re-lays out
       // every panel on every tick and flickers. The resize is applied on release.
       const idx = Math.min(UI_SCALE_STEPS.length - 1, Math.max(0, parseInt(this.uiScaleSlider.value, 10) || 0));
       const pct = `${Math.round(UI_SCALE_STEPS[idx] * 100)}%`;
-      this.uiScaleSlider.title = `UI size of all panels — global setting (currently ${pct})`;
+      this.uiScaleSlider.title = `UI size of this node (currently ${pct})`;
     });
-    this.uiScaleSlider.addEventListener("change", () => setUiScaleStep(parseInt(this.uiScaleSlider.value, 10)));
+    this.uiScaleSlider.addEventListener("change", () => {
+      if (this.onUiScaleStep) this.onUiScaleStep(parseInt(this.uiScaleSlider.value, 10));
+    });
     this.alignBtn = el("button", "magik-align", "L");
     this.alignBtn.title = "Text alignment: click to cycle left / center / right";
     this.alignBtn.addEventListener("click", () => {
@@ -689,8 +709,10 @@ class MagikTextEditor {
     this.ta.addEventListener("keydown", (e) => this.onKeydown(e));
     this.cardsListener = () => this.renderCards();
     window.addEventListener(CARDS_EVENT, this.cardsListener);
-    this.uiScaleListener = () => this.applyUiScale();
-    window.addEventListener(UI_SCALE_EVENT, this.uiScaleListener);
+  }
+
+  getUiScale() {
+    return this.uiScaleFn ? this.uiScaleFn() : 1;
   }
 
   getValue() {
@@ -968,7 +990,7 @@ class MagikTextEditor {
 
   setFontSize(px, save = true) {
     this.fontSize = Math.max(8, Math.round(px));
-    const scaled = `${this.fontSize * uiScale}px`;
+    const scaled = `${this.fontSize * this.getUiScale()}px`;
     this.pre.style.fontSize = scaled;
     this.ta.style.fontSize = scaled;
     if (save && this.fontKeyFn) {
@@ -1071,13 +1093,14 @@ class MagikTextEditor {
   }
 
   applyUiScale() {
-    document.documentElement.style.setProperty("--magik-ui-scale", String(uiScale));
+    const u = this.getUiScale();
+    this.root.style.setProperty("--u", String(u));
     if (this.pre) this.setFontSize(this.fontSize, false);
     this.applyHeight();
     if (this.uiScaleSlider) {
-      const pct = `${Math.round(uiScale * 100)}%`;
-      this.uiScaleSlider.value = String(uiScaleStepIndex(uiScale));
-      this.uiScaleSlider.title = `UI size of all panels — global setting (currently ${pct})`;
+      const pct = `${Math.round(u * 100)}%`;
+      this.uiScaleSlider.value = String(uiScaleStepIndex(u));
+      this.uiScaleSlider.title = `UI size of this node (currently ${pct})`;
     }
   }
 
@@ -1130,7 +1153,7 @@ class MagikTextEditor {
       return h;
     };
     let lo = 8;
-    let hi = Math.max(8, Math.ceil(avail / (1.5 * uiScale)) + 2);
+    let hi = Math.max(8, Math.ceil(avail / (1.5 * this.getUiScale())) + 2);
     this.setFontSize(lo, false);
     let best = lo;
     if (measure() <= avail) {
@@ -1387,7 +1410,6 @@ function upgradeWidget(widget, name) {
     const origOnRemove = widget.onRemove?.bind(widget);
     widget.onRemove = () => {
       window.removeEventListener(CARDS_EVENT, editor.cardsListener);
-      window.removeEventListener(UI_SCALE_EVENT, editor.uiScaleListener);
       if (origOnRemove) origOnRemove();
     };
 
@@ -1737,6 +1759,7 @@ function setupPanelsNode(node) {
   editors.forEach((editor) => {
     if (editor && editor !== firstEditor) editor.hideUiScaleControl();
   });
+  makeUiScaleController(node, () => editors);
   firstEditor.setMenuRow(
     () => setCount(getCount() + 1),
     () => {
@@ -1791,24 +1814,37 @@ function setupPanelsNode(node) {
 app.registerExtension({
   name: "magik.text.editor",
   async beforeRegisterNodeDef(nodeType, nodeData) {
-    if (nodeData.name !== PANELS_NODE) return;
+    const isPanels = nodeData.name === PANELS_NODE;
+    if (!isPanels && !TEXT_FIELDS[nodeData.name]) return;
     const onNodeCreated = nodeType.prototype.onNodeCreated;
     nodeType.prototype.onNodeCreated = function (...args) {
       if (onNodeCreated) onNodeCreated.apply(this, args);
-      setupPanelsNode(this);
+      if (isPanels) setupPanelsNode(this);
     };
     const onConfigure = nodeType.prototype.onConfigure;
     nodeType.prototype.onConfigure = function (...args) {
       if (onConfigure) onConfigure.apply(this, args);
-      const controls = panelsControls.get(this);
-      if (controls) {
+      if (isPanels) {
+        const controls = panelsControls.get(this);
+        if (controls) {
+          try {
+            controls.sync();
+          } catch (err) {
+            console.error("[magik-text] panel sync after load failed", err);
+          }
+        }
+      }
+      // re-apply the per-node UI scale now that saved properties are loaded
+      const applyScale = uiScaleConfigured.get(this);
+      if (applyScale) {
         try {
-          controls.sync();
+          applyScale();
         } catch (err) {
-          console.error("[magik-text] panel sync after load failed", err);
+          console.error("[magik-text] ui scale apply after load failed", err);
         }
       }
     };
+    if (!isPanels) return;
     const getExtraMenuOptions = nodeType.prototype.getExtraMenuOptions;
     nodeType.prototype.getExtraMenuOptions = function (...args) {
       const options = (getExtraMenuOptions ? getExtraMenuOptions.apply(this, args) : args[1]) ?? args[1];
@@ -1836,9 +1872,14 @@ app.registerExtension({
     }
     const fields = TEXT_FIELDS[nodeClass];
     if (!fields || !node.widgets) return;
+    const textEditors = [];
     for (const name of fields) {
       const widget = node.widgets.find((w) => w.name === name && w.element);
-      if (widget) upgradeWidget(widget, name);
+      if (widget) {
+        const editor = upgradeWidget(widget, name);
+        if (editor) textEditors.push(editor);
+      }
     }
+    if (textEditors.length) makeUiScaleController(node, () => textEditors);
   },
 });
