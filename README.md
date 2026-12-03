@@ -72,16 +72,17 @@ textarea. It provides:
   Font size, alignment, color, height, spellcheck and the word-wrap toggle are stored per panel in the node's properties, i.e. inside the
   workflow (so they travel with it, survive copy/paste, follow a panel when panels above it are closed, and are copied
   by the duplicate button). Values saved by older versions in local storage are imported once when such a workflow is
-  loaded. There is also a global UI size setting
-  (the `ui` slider in the menu row at the top of the node, stepping through
+  loaded. There is also a per-node UI size setting
+  (the `ui` slider in the menu row at the top of each node, stepping through
   75% / 85% / 100% / 115% / 130% / 150% / 175% / 200% / 300% / 400% / … / 1000%;
   the new size is applied when the slider is released — while dragging, only the
-  label updates, so rescaling does not flicker): one global value for all panels that scales the whole panel UI
-  (toolbar, cards, text and handle) at once through a single CSS variable, so every editor scales
-  identically and panel heights / node layout stay unchanged (no gaps between panels). The one exception is very
+  label updates, so rescaling does not flicker): one value per node that scales the whole panel UI
+  (toolbar, cards, text and handle) of that node at once through a single CSS variable, so every editor in the
+  node scales identically and panel heights / node layout stay unchanged (no gaps between panels). The one exception is very
   large UI sizes: a panel's height never drops below its (scaled) toolbar/title/cards plus a small text area, so it grows
   only as much as needed to keep the text visible, and collapsed panels scale with the UI size too. Persisted
-  in local storage under a single global key, applied to every Magik text editor, independent of
+  per node in the node's properties, i.e. inside the workflow (so it travels with it and survives copy/paste);
+  the old global local-storage value is imported once as each node's initial value. Independent of
   the per-panel font size. The status bar shows
   line/word/character counts, including the character count after comments
   are removed
@@ -133,6 +134,10 @@ commenting and uncommenting freely.
 
 ## Changelog
 
+- **UI scale is per node now** (was one global value for every Magik Text node
+  in the workflow): each node's `ui` slider sets that node's scale, stored in
+  the node's properties so it travels with the workflow; the old global
+  local-storage value is imported once per node.
 - **Output links survive a browser refresh**: the output-slot rebuild now
   matches slots by name and does nothing when the saved layout already matches,
   so reloads no longer disconnect links.
