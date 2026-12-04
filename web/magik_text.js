@@ -1,4 +1,5 @@
 import { app } from "../../scripts/app.js";
+import { openAnatomy as openAnatomyWidget } from "./prompt_anatomy_ui.js";
 
 const EDITOR_HEIGHT = 200;
 const MIN_HEIGHT = 120;
@@ -1126,6 +1127,18 @@ class MagikTextEditor {
     }
   }
 
+  openAnatomy() {
+    openAnatomyWidget({
+      title: () => this.panelTitleInput?.value || "text",
+      getSource: () => this.getValue(),
+      getScale: () => this.getUiScale(),
+      reveal: (start, end) => {
+        this.ta.focus();
+        this.ta.setSelectionRange(start, end);
+      },
+    });
+  }
+
   autofit() {
     const ta = this.ta;
     const wasCollapsed = this.collapsed;
@@ -1196,7 +1209,10 @@ class MagikTextEditor {
       this.fitTextBtn = el("button", "magik-autofit", "Fit Text");
       this.fitTextBtn.title = "Fit Text: adjust this panel's font size so the text fits the panel height without scrolling";
       this.fitTextBtn.addEventListener("click", () => this.fitText());
-      this.titleRow.append(this.autofitBtn, this.fitTextBtn);
+      this.anatomyBtn = el("button", "magik-autofit", "Anatomy");
+      this.anatomyBtn.title = "Anatomy: sort this panel's prompt (comments removed) into scene, persona, atmosphere, camera/style, other and avoid, with an editable lexicon";
+      this.anatomyBtn.addEventListener("click", () => this.openAnatomy());
+      this.titleRow.append(this.autofitBtn, this.fitTextBtn, this.anatomyBtn);
     }
   }
 

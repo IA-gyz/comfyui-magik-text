@@ -1,0 +1,804 @@
+// "Anatomy" widget: a floating, draggable panel that sorts a Magik Text panel's prompt into the six
+// sections (scene, persona, atmosphere & location, camera & style, other, avoid) and lets you teach
+// the lexicon from the results. Plain DOM, text is only ever set with textContent. No ComfyUI
+// imports and no side effects on import (ComfyUI auto-loads every .js under web/).
+//
+// openAnatomy({ getSource, title, reveal, getScale })   singleton: reopening retargets the same widget
+// createAnatomyWidget({ document, storage, getSource, title, reveal, getScale, setInterval, clearInterval, clipboard })
+
+import { sortPrompt } from "./prompt_sort.js";
+import { DEFAULT_LEXICON } from "./prompt_sort_lexicon.js";
+import {
+  SECTIONS, compileWithUser, mergeLexicon, loadUserLayer, saveUserLayer, addTerm, removeTerm, restoreTerm, exportUserLayer,
+  importUserLayer, emptyUserLayer, lexiconView, setEntryEnabled, addEntry, removeEntry, termsMatching,
+} from "./prompt_lexicon.js";
+import { stripCommentsWithMap, originalRange } from "./prompt_comments.js";
+import { ANATOMY_CSS } from "./prompt_anatomy_css.js";
+
+export const UI_KEY = "magik-text.anatomy-ui.v1";
+export const POLL_MS = 400;
+const STYLE_ID = "magik-ana-style";
+
+export const SECTION_META = {
+  scene: { title: "Scene", hint: "what happens, and when" },
+  persona: { title: "Persona", hint: "who or what, and how they look" },
+  atmosphere_location: { title: "Atmosphere & location", hint: "where, when, light and mood" },
+  camera_style: { title: "Camera & style", hint: "how it is shot or drawn" },
+  other: { title: "Other", hint: "audio, references, technical" },
+  avoid: { title: "Avoid", hint: "what to leave out" },
+};
+export const CARD_ORDER = ["scene", "persona", "atmosphere_location", "camera_style", "other", "avoid"];
+
+// `other` is sub-grouped by label.
+const OTHER_GROUPS = [
+  ["Audio", ["Audio"]],
+  ["Dialogue", ["Dialogue", "Quoted text"]],
+  ["References", ["Reference"]],
+  ["Text on screen", ["Text overlay"]],
+];
+export function otherGroup(label) {
+  for (const [name, labels] of OTHER_GROUPS) if (labels.includes(label)) return name;
+  return "Technical";
+}
+const OTHER_ORDER = [...OTHER_GROUPS.map(([n]) => n), "Technical"];
+
+const clamp = (v, lo, hi) => Math.min(hi, Math.max(lo, v));
+const wordsOf = (s) => s.split(/\s+/).map((w) => ({ shown: w, token: w.replace(/^[^\p{L}\p{N}#]+|[^\p{L}\p{N}#]+$/gu, "") })).filter((w) => w.token);
+
+export function sectionsAsText(result, unsortedTitle = "Unsorted") {
+  const out = [];
+  for (const key of CARD_ORDER) {
+    const list = result.sections[key];
+    if (!list.length) continue;
+    out.push(SECTION_META[key].title.toUpperCase());
+    for (const it of list) out.push(`- ${it.label}: ${it.display}`);
+    out.push("");
+  }
+  if (result.unsorted.length) {
+    out.push(unsortedTitle.toUpperCase());
+    for (const it of result.unsorted) out.push(`- ${it.display}`);
+  }
+  return out.join("\n").trim();
+}
+
+function safeStorage(win) {
+  try {
+    return win.localStorage;
+  } catch {
+    return null;
+  }
+}
+
+function injectStyles(doc) {
+  if (doc.getElementById(STYLE_ID)) return;
+  const style = doc.createElement("style");
+  style.id = STYLE_ID;
+  style.textContent = ANATOMY_CSS;
+  doc.head.appendChild(style);
+}
+
+export function createAnatomyWidget(opts = {}) {
+  const doc = opts.document || document;
+  const win = doc.defaultView || window;
+  const storage = opts.storage !== undefined ? opts.storage : safeStorage(win);
+  const setTimer = opts.setInterval || ((fn, ms) => win.setInterval(fn, ms));
+  const clearTimer = opts.clearInterval || ((id) => win.clearInterval(id));
+  const copy = opts.clipboard || ((text) => defaultCopy(doc, win, text));
+  let target = { getSource: opts.getSource || (() => ""), title: opts.title ?? "Prompt", reveal: opts.reveal || null, getScale: opts.getScale || null };
+
+  const h = (tag, cls, text) => {
+    const node = doc.createElement(tag);
+    if (cls) node.className = cls;
+    if (text != null) node.textContent = text;
+    return node;
+  };
+  const button = (text, title, onClick, cls) => {
+    const b = h("button", cls, text);
+    b.type = "button";
+    if (title) {
+      b.title = title;
+      b.setAttribute("aria-label", title);
+    }
+    b.addEventListener("click", (e) => {
+      e.stopPropagation();
+      onClick(e);
+    });
+    return b;
+  };
+
+  // ------------------------------------------------------------ state
+  let layer = loadUserLayer(storage);
+  let lex = compileWithUser(DEFAULT_LEXICON, layer);
+  let raw = null;
+  let lastTitle = null;
+  let stripped = { text: "", map: [] };
+  let result = sortPrompt("", lex);
+  let flat = []; // every item in document order: { section, label, display, text, start, end, why, idx }
+  let selected = null;
+  let fix = null; // { idx, picked: Set, term, target }
+  let status = "";
+  const lexUi = { filter: "", open: new Set(), io: null, ioText: "", ioMsg: "", draft: { section: "persona", label: "", weight: "medium", scope: "piece", terms: "" }, resetArmed: false, formOpen: false };
+  const ui = (() => {
+    try {
+      const v = JSON.parse((storage && storage.getItem(UI_KEY)) || "{}");
+      return v && typeof v === "object" && !Array.isArray(v) ? v : {};
+    } catch {
+      return {};
+    }
+  })();
+  const saveUi = () => {
+    try {
+      if (storage) storage.setItem(UI_KEY, JSON.stringify(ui));
+    } catch {
+      /* storage unavailable: the widget keeps working for this session */
+    }
+  };
+  const titleText = () => String(typeof target.title === "function" ? target.title() : target.title);
+  const compile = () => (lex = compileWithUser(DEFAULT_LEXICON, layer));
+
+  // ------------------------------------------------------------ frame
+  injectStyles(doc);
+  const root = h("div", "magik-ana");
+  root.setAttribute("role", "dialog");
+  root.setAttribute("aria-label", "Anatomy");
+  root.tabIndex = -1;
+  const head = h("div", "magik-ana-head");
+  const titleEl = h("div", "magik-ana-title");
+  const badge = h("span", "magik-ana-badge");
+  const closeBtn = button("\u2715", "Close", () => api.close());
+  head.append(titleEl, badge, closeBtn);
+  const tabs = h("div", "magik-ana-tabs");
+  const tabSorted = button("Sorted", "Prompt sorted into sections", () => setTab("sorted"));
+  const tabLex = button("Lexicon", "Words and phrases the sorter knows", () => setTab("lexicon"));
+  tabs.append(tabSorted, tabLex);
+  const sub = h("div", "magik-ana-sub");
+  const body = h("div", "magik-ana-body");
+  root.append(head, tabs, sub, body);
+
+  // The node's own UI size (its `ui` slider) drives the widget, set on the widget root as --u.
+  const applyScale = () => {
+    let u = NaN;
+    try {
+      u = target.getScale ? Number(target.getScale()) : NaN;
+    } catch {
+      /* host gone: keep the last scale */
+      return;
+    }
+    if (Number.isFinite(u) && u > 0) root.style.setProperty("--u", String(u));
+    else root.style.removeProperty("--u");
+  };
+
+  const place = () => {
+    const vw = win.innerWidth || 1280;
+    const vh = win.innerHeight || 800;
+    const w = Math.min(ui.w || 460, vw - 16);
+    const hh = Math.min(ui.h || 640, vh - 16);
+    root.style.width = `${w}px`;
+    root.style.height = `${hh}px`;
+    root.style.left = `${clamp(ui.x ?? vw - w - 24, 0, Math.max(0, vw - 80))}px`;
+    root.style.top = `${clamp(ui.y ?? 72, 0, Math.max(0, vh - 40))}px`;
+  };
+  const saveGeometry = () => {
+    const r = root.getBoundingClientRect();
+    if (r.width > 0) Object.assign(ui, { x: Math.round(r.left), y: Math.round(r.top), w: Math.round(r.width), h: Math.round(r.height) });
+    saveUi();
+  };
+  head.addEventListener("pointerdown", (e) => {
+    if (e.target.closest && e.target.closest("button")) return;
+    const r = root.getBoundingClientRect();
+    const dx = e.clientX - r.left;
+    const dy = e.clientY - r.top;
+    const move = (ev) => {
+      root.style.left = `${clamp(ev.clientX - dx, 0, Math.max(0, (win.innerWidth || 1280) - 80))}px`;
+      root.style.top = `${clamp(ev.clientY - dy, 0, Math.max(0, (win.innerHeight || 800) - 40))}px`;
+    };
+    const up = () => {
+      win.removeEventListener("pointermove", move);
+      win.removeEventListener("pointerup", up);
+      saveGeometry();
+    };
+    win.addEventListener("pointermove", move);
+    win.addEventListener("pointerup", up);
+  });
+  root.addEventListener("mouseup", () => {
+    if (root.isConnected) saveGeometry();
+  });
+  root.addEventListener("keydown", (e) => {
+    if (e.key === "Escape") api.close();
+  });
+
+  // ------------------------------------------------------------ sorting
+  function refresh(force = false) {
+    applyScale();
+    let src;
+    try {
+      src = String(target.getSource() ?? "");
+    } catch {
+      src = "";
+    }
+    const title = titleText();
+    if (!force && src === raw && title === lastTitle) return;
+    lastTitle = title;
+    if (src !== raw) {
+      selected = null;
+      fix = null;
+    }
+    raw = src;
+    stripped = stripCommentsWithMap(src);
+    result = sortPrompt(stripped.text, lex);
+    flat = [];
+    for (const key of CARD_ORDER) for (const it of result.sections[key]) flat.push({ ...it, section: key });
+    for (const it of result.unsorted) flat.push({ ...it, section: "unsorted" });
+    flat.sort((a, b) => a.start - b.start);
+    flat.forEach((it, idx) => (it.idx = idx));
+    render();
+  }
+
+  function setTab(name) {
+    ui.tab = name;
+    saveUi();
+    render();
+  }
+
+  function apply(message) {
+    saveUserLayer(storage, layer);
+    compile();
+    status = message || "";
+    refresh(true);
+  }
+
+  // ------------------------------------------------------------ rendering: frame
+  function render() {
+    titleEl.textContent = `Anatomy \u2014 ${titleText()}`;
+    badge.textContent = result.prompt_type;
+    badge.title = "Detected prompt type";
+    const tab = ui.tab === "lexicon" ? "lexicon" : "sorted";
+    tabSorted.classList.toggle("on", tab === "sorted");
+    tabLex.classList.toggle("on", tab === "lexicon");
+    body.replaceChildren();
+    sub.replaceChildren();
+    if (tab === "sorted") renderSorted();
+    else renderLexicon();
+  }
+
+  const statusEl = () => (status ? h("div", "magik-ana-status", status) : null);
+
+  // ------------------------------------------------------------ rendering: sorted
+  function renderSorted() {
+    const counted = flat.length;
+    const grow = h("span", "grow", counted ? `${counted} items \u00b7 ${result.unsorted.length} unsorted` : "");
+    const srcBtn = button("Source", "Show your prompt with every item underlined by section", () => {
+      ui.srcOpen = !ui.srcOpen;
+      saveUi();
+      render();
+    }, ui.srcOpen ? "on" : "");
+    const copyAll = button("Copy all", "Copy every section as text", () => doCopy(sectionsAsText(result), "Copied all sections"));
+    sub.append(grow, srcBtn, copyAll);
+    const st = statusEl();
+    if (st) body.appendChild(st);
+    if (lex.errors.length) body.appendChild(h("div", "magik-ana-error", `${lex.errors.length} lexicon problem(s): ${lex.errors.map((e) => `${e.where}: ${e.message}`).join("; ")}`));
+    if (!stripped.text.trim()) {
+      body.appendChild(h("div", "magik-ana-empty", "Nothing to sort yet. Write a prompt in the panel and it appears here."));
+      return;
+    }
+    if (ui.srcOpen) body.appendChild(sourceStrip());
+    const empty = [];
+    for (const key of CARD_ORDER) {
+      if (!result.sections[key].length) {
+        empty.push(SECTION_META[key].title);
+        continue;
+      }
+      body.appendChild(card(key, result.sections[key].map((it) => flat.find((f) => f.start === it.start && f.section === key))));
+    }
+    if (result.unsorted.length) body.appendChild(card("unsorted", result.unsorted.map((it) => flat.find((f) => f.start === it.start && f.section === "unsorted"))));
+    if (empty.length) body.appendChild(h("div", "magik-ana-note", `Nothing found for: ${empty.join(", ")}`));
+  }
+
+  function sourceStrip() {
+    const wrap = h("div", "magik-ana-src-wrap");
+    const src = h("div", "magik-ana-src");
+    let pos = 0;
+    for (const it of flat) {
+      if (it.start > pos) src.appendChild(doc.createTextNode(stripped.text.slice(pos, it.start)));
+      const span = h("span", it.idx === selected ? "sel" : "", stripped.text.slice(it.start, it.end));
+      span.dataset.i = String(it.idx);
+      span.dataset.s = it.section;
+      span.title = it.label || "unsorted";
+      span.addEventListener("click", () => select(it.idx));
+      src.appendChild(span);
+      pos = it.end;
+    }
+    if (pos < stripped.text.length) src.appendChild(doc.createTextNode(stripped.text.slice(pos)));
+    wrap.appendChild(src);
+    return wrap;
+  }
+
+  function card(key, items) {
+    const meta = key === "unsorted" ? { title: "Unsorted", hint: "no rule recognized this yet \u2014 teach the lexicon with \u2691" } : SECTION_META[key];
+    const el = h("div", "magik-ana-card");
+    el.dataset.s = key;
+    const headRow = h("div", "magik-ana-card-head");
+    headRow.append(h("span", "magik-ana-card-title", meta.title), h("span", "magik-ana-card-hint", meta.hint));
+    headRow.appendChild(button("Copy", `Copy the ${meta.title} items`, () => doCopy(items.map((it) => (it.label ? `${it.label}: ${it.display}` : it.display)).join("\n"), `Copied ${meta.title}`)));
+    el.appendChild(headRow);
+    if (key === "other") {
+      const groups = new Map();
+      for (const it of items) {
+        const g = otherGroup(it.label);
+        if (!groups.has(g)) groups.set(g, []);
+        groups.get(g).push(it);
+      }
+      for (const name of OTHER_ORDER) {
+        if (!groups.has(name)) continue;
+        if (groups.size > 1) el.appendChild(h("div", "magik-ana-group", name));
+        for (const it of groups.get(name)) appendItem(el, it);
+      }
+    } else {
+      for (const it of items) appendItem(el, it);
+    }
+    return el;
+  }
+
+  function appendItem(container, it) {
+    const row = h("div", `magik-ana-item${it.idx === selected ? " sel" : ""}`);
+    row.dataset.idx = String(it.idx);
+    row.dataset.section = it.section;
+    row.append(h("span", "magik-ana-pill", it.label || "\u2014"), h("span", "magik-ana-text", it.display));
+    const acts = h("span", "magik-ana-acts");
+    acts.appendChild(button("\u2691", "Wrong or missing? Fix the lexicon", () => toggleFix(it.idx)));
+    if (target.reveal) {
+      acts.appendChild(button("\u2316", "Select this text in the panel", () => {
+        const [s, e] = originalRange(stripped.map, it.start, it.end);
+        target.reveal(s, e);
+      }));
+    }
+    row.appendChild(acts);
+    row.addEventListener("click", () => select(it.idx));
+    container.appendChild(row);
+    if (fix && fix.idx === it.idx) container.appendChild(popover(it));
+  }
+
+  // Scrolls `box` (not the whole widget) just enough to bring `el` into view.
+  function scrollWithin(box, el) {
+    if (!box) return;
+    const b = box.getBoundingClientRect();
+    const r = el.getBoundingClientRect();
+    if (r.top < b.top || r.bottom > b.bottom) box.scrollTop += r.top - b.top - b.height / 3;
+  }
+
+  function select(idx) {
+    selected = selected === idx ? null : idx;
+    body.querySelectorAll("[data-idx]").forEach((n) => n.classList.toggle("sel", Number(n.dataset.idx) === selected));
+    body.querySelectorAll(".magik-ana-src span[data-i]").forEach((n) => {
+      const on = Number(n.dataset.i) === selected;
+      n.classList.toggle("sel", on);
+      if (on) scrollWithin(n.closest(".magik-ana-src"), n);
+    });
+  }
+
+  // ------------------------------------------------------------ rendering: the fix popover
+  const whyText = (w) =>
+    w.rule === "header" ? `under the \u201c${w.text}\u201d header` : w.rule === "list:avoid_starts" ? `starts with \u201c${w.text}\u201d` : w.text;
+
+  function toggleFix(idx) {
+    fix = fix && fix.idx === idx ? null : { idx, picked: new Set(), term: "", target: "" };
+    render();
+    const pop = body.querySelector(".magik-ana-pop");
+    if (pop && pop.scrollIntoView) pop.scrollIntoView({ block: "nearest" });
+  }
+
+  function popover(it) {
+    const pop = h("div", "magik-ana-pop");
+    pop.addEventListener("click", (e) => e.stopPropagation());
+    const merged = mergeLexicon(DEFAULT_LEXICON, layer);
+    const entries = new Map(merged.entries.map((e) => [e.id, e]));
+
+    pop.appendChild(h("h4", null, it.section === "unsorted" ? "Why it is unsorted" : "Matched by"));
+    const why = h("div", "magik-ana-row");
+    if (!it.why || !it.why.length) why.appendChild(h("span", "magik-ana-note", "No rule matched this text."));
+    const seen = new Set();
+    for (const w of it.why || []) {
+      const entry = entries.get(w.rule);
+      if (!entry) {
+        why.appendChild(h("span", "magik-ana-chip", whyText(w)));
+        continue;
+      }
+      const terms = termsMatching(entry, w.text);
+      const shown = terms.length ? terms : [null];
+      for (const term of shown) {
+        const key = `${entry.id}\u0000${term ?? w.text}`;
+        if (seen.has(key)) continue;
+        seen.add(key);
+        const chip = h("span", "magik-ana-chip", `${entry.label} \u00b7 ${term ?? `${w.text} (pattern)`}`);
+        if (term) {
+          chip.appendChild(button("\u2715", `Stop matching "${term}" in ${entry.label}`, () => {
+            layer = removeTerm(layer, entry.id, term, DEFAULT_LEXICON);
+            apply(`Removed \u201c${term}\u201d from ${entry.label}`);
+          }));
+        }
+        why.appendChild(chip);
+      }
+    }
+    pop.appendChild(why);
+
+    pop.appendChild(h("h4", null, "Teach it"));
+    const chips = h("div", "magik-ana-row");
+    const input = h("input", "grow");
+    input.placeholder = "term to add";
+    input.value = fix.term;
+    input.setAttribute("aria-label", "Term to add");
+    const wordChips = wordsOf(it.display).map((w, i) => {
+      const chip = h("span", `magik-ana-chip pick${fix.picked.has(i) ? " on" : ""}`, w.token);
+      chip.addEventListener("click", () => {
+        if (fix.picked.has(i)) fix.picked.delete(i);
+        else fix.picked.add(i);
+        const all = wordsOf(it.display);
+        fix.term = [...fix.picked].sort((a, b) => a - b).map((k) => all[k].token).join(" ");
+        input.value = fix.term;
+        chip.classList.toggle("on", fix.picked.has(i));
+      });
+      return chip;
+    });
+    chips.append(...wordChips);
+    pop.appendChild(chips);
+    input.addEventListener("input", () => {
+      fix.term = input.value;
+      fix.picked.clear();
+      pop.querySelectorAll(".magik-ana-chip.pick").forEach((c) => c.classList.remove("on"));
+    });
+
+    const select = h("select", "grow");
+    select.setAttribute("aria-label", "Add the term to this entry");
+    const ph = h("option", null, "add to\u2026");
+    ph.value = "";
+    select.appendChild(ph);
+    for (const sec of CARD_ORDER) {
+      const group = h("optgroup");
+      group.label = SECTION_META[sec].title;
+      for (const e of lexiconView(DEFAULT_LEXICON, layer)) {
+        if (e.section !== sec || !e.enabled) continue;
+        const opt = h("option", null, `${e.label} (${e.id})`);
+        opt.value = e.id;
+        group.appendChild(opt);
+      }
+      if (group.children.length) select.appendChild(group);
+    }
+    select.value = fix.target;
+    select.addEventListener("change", () => (fix.target = select.value));
+    const msg = h("span", "magik-ana-note");
+    const add = button("Add term", "Add the term to the chosen entry", () => {
+      const term = input.value.trim();
+      if (!term) return void (msg.textContent = "Type or pick the words first.");
+      if (!select.value) return void (msg.textContent = "Choose where to add it.");
+      const label = (entries.get(select.value) || {}).label || select.value;
+      layer = addTerm(layer, select.value, term);
+      apply(`Added \u201c${term}\u201d to ${label}`);
+    });
+    const newEntry = button("New entry\u2026", "Create a new lexicon entry with these words", () => {
+      lexUi.draft.terms = input.value.trim();
+      lexUi.formOpen = true;
+      setTab("lexicon");
+    });
+    const row = h("div", "magik-ana-row");
+    row.append(input, select, add, newEntry);
+    pop.append(row, msg);
+    return pop;
+  }
+
+  // ------------------------------------------------------------ rendering: lexicon
+  function renderLexicon() {
+    const total = lexiconView(DEFAULT_LEXICON, layer);
+    const grow = h("span", "grow", `${total.length} entries \u00b7 ${Object.keys(layer.add).length + layer.entries.length} with your changes`);
+    sub.append(grow);
+    const st = statusEl();
+    if (st) body.appendChild(st);
+    if (lex.errors.length) body.appendChild(h("div", "magik-ana-error", `${lex.errors.length} lexicon problem(s): ${lex.errors.map((e) => `${e.where}: ${e.message}`).join("; ")}`));
+
+    const bar = h("div", "magik-ana-row");
+    const filter = h("input", "grow");
+    filter.placeholder = "filter entries or terms";
+    filter.value = lexUi.filter;
+    filter.setAttribute("aria-label", "Filter lexicon");
+    const list = h("div");
+    list.style.display = "flex";
+    list.style.flexDirection = "column";
+    list.style.gap = `calc(6px * var(--u, 1))`;
+    filter.addEventListener("input", () => {
+      lexUi.filter = filter.value;
+      fillList(list);
+    });
+    bar.append(
+      filter,
+      button("Export", "Show your changes as JSON", () => {
+        lexUi.io = "export";
+        lexUi.ioText = exportUserLayer(layer);
+        lexUi.ioMsg = "Copy this JSON to back it up or share it.";
+        render();
+      }),
+      button("Import", "Paste exported JSON to load it", () => {
+        lexUi.io = "import";
+        lexUi.ioText = "";
+        lexUi.ioMsg = "Paste JSON, then press Apply.";
+        render();
+      }),
+      button(lexUi.resetArmed ? "Click again to reset" : "Reset mine", "Discard all of your lexicon changes", () => {
+        if (!lexUi.resetArmed) {
+          lexUi.resetArmed = true;
+          render();
+          return;
+        }
+        lexUi.resetArmed = false;
+        layer = emptyUserLayer();
+        apply("Your lexicon changes were reset");
+      }, lexUi.resetArmed ? "on" : ""),
+    );
+    body.appendChild(bar);
+
+    if (lexUi.io) {
+      const box = h("div", "magik-ana-form");
+      const ta = h("textarea");
+      ta.value = lexUi.ioText;
+      ta.setAttribute("aria-label", "Lexicon JSON");
+      ta.addEventListener("input", () => (lexUi.ioText = ta.value));
+      const msg = h("div", "magik-ana-note", lexUi.ioMsg);
+      const row = h("div", "magik-ana-row");
+      if (lexUi.io === "import") {
+        row.appendChild(button("Apply", "Replace your changes with this JSON", () => {
+          const r = importUserLayer(lexUi.ioText);
+          if (!r.ok && !Object.keys(r.layer.add).length && !r.layer.entries.length && !r.layer.disable.length && r.problems.some((p) => p.startsWith("invalid JSON"))) {
+            lexUi.ioMsg = r.problems.join("; ");
+            return render();
+          }
+          layer = r.layer;
+          lexUi.io = null;
+          apply(r.problems.length ? `Imported with ${r.problems.length} skipped: ${r.problems.join("; ")}` : "Imported");
+        }));
+      } else {
+        row.appendChild(button("Copy", "Copy the JSON", () => doCopy(lexUi.ioText, "Copied JSON")));
+      }
+      row.appendChild(button("Close", "Hide this box", () => {
+        lexUi.io = null;
+        render();
+      }));
+      box.append(ta, msg, row);
+      body.appendChild(box);
+    }
+    body.appendChild(list);
+    fillList(list);
+    body.appendChild(newEntryForm());
+  }
+
+  function fillList(list) {
+    list.replaceChildren();
+    const q = lexUi.filter.trim().toLowerCase();
+    const view = lexiconView(DEFAULT_LEXICON, layer);
+    for (const sec of CARD_ORDER) {
+      const entries = view.filter((e) => e.section === sec && (!q || e.label.toLowerCase().includes(q) || e.id.toLowerCase().includes(q) || e.terms.some((t) => t.term.toLowerCase().includes(q))));
+      if (!entries.length) continue;
+      const det = h("details", "magik-ana-sec");
+      det.dataset.s = sec;
+      det.open = !!q || sec === ui.lexSection;
+      det.addEventListener("toggle", () => {
+        if (det.open) ui.lexSection = sec;
+      });
+      det.appendChild(h("summary", null, `${SECTION_META[sec].title} (${entries.length})`));
+      for (const e of entries) det.appendChild(entryRow(e, q));
+      list.appendChild(det);
+    }
+    if (!list.children.length) list.appendChild(h("div", "magik-ana-empty", "No entry matches the filter."));
+  }
+
+  function entryRow(e, q) {
+    const det = h("details", `magik-ana-ent${e.enabled ? "" : " off"}`);
+    det.dataset.id = e.id;
+    det.open = lexUi.open.has(e.id) || (!!q && e.terms.some((t) => t.term.toLowerCase().includes(q)));
+    const sum = h("summary");
+    const toggle = h("input");
+    toggle.type = "checkbox";
+    toggle.checked = e.enabled;
+    toggle.title = e.enabled ? "Entry is on" : "Entry is off";
+    toggle.setAttribute("aria-label", `Enable ${e.label}`);
+    toggle.addEventListener("click", (ev) => ev.stopPropagation());
+    toggle.addEventListener("change", () => {
+      layer = setEntryEnabled(layer, e.id, toggle.checked);
+      apply(`${e.label} ${toggle.checked ? "enabled" : "disabled"}`);
+    });
+    sum.append(toggle, h("span", "magik-ana-ent-name", e.label), h("span", "magik-ana-id", `${e.id} \u00b7 ${e.weight} \u00b7 ${e.scope}${e.user ? " \u00b7 yours" : ""}`), h("span", "magik-ana-note", `${e.terms.length}`));
+    det.appendChild(sum);
+
+    // The body (chips) is built when the entry opens, so a long lexicon stays cheap to render.
+    const buildBody = () => {
+      const bodyEl = h("div", "magik-ana-ent-body");
+      const chips = h("div", "magik-ana-row");
+      for (const t of e.terms) {
+        if (q && !t.term.toLowerCase().includes(q) && !e.label.toLowerCase().includes(q) && !e.id.toLowerCase().includes(q)) continue;
+        const chip = h("span", `magik-ana-chip${t.origin === "user" ? " user" : ""}${t.removed ? " removed" : ""}`, t.term);
+        if (t.removed) {
+          chip.appendChild(button("\u21ba", `Restore "${t.term}"`, () => {
+            layer = restoreTerm(layer, e.id, t.term);
+            apply(`Restored \u201c${t.term}\u201d`);
+          }));
+        } else {
+          chip.appendChild(button("\u2715", `Remove "${t.term}"`, () => {
+            layer = removeTerm(layer, e.id, t.term, DEFAULT_LEXICON);
+            apply(`Removed \u201c${t.term}\u201d from ${e.label}`);
+          }));
+        }
+        chips.appendChild(chip);
+      }
+      if (e.patterns) chips.appendChild(h("span", "magik-ana-note", `+ ${e.patterns} pattern${e.patterns > 1 ? "s" : ""} (edit in code)`));
+      bodyEl.appendChild(chips);
+      const row = h("div", "magik-ana-row");
+      const input = h("input", "grow");
+      input.placeholder = "new term (walk~, bioluminescen*, #mm\u2026)";
+      input.setAttribute("aria-label", `New term for ${e.label}`);
+      const addNow = () => {
+        const term = input.value.trim();
+        if (!term) return;
+        layer = addTerm(layer, e.id, term);
+        lexUi.open.add(e.id);
+        apply(`Added \u201c${term}\u201d to ${e.label}`);
+      };
+      input.addEventListener("keydown", (ev) => {
+        if (ev.key === "Enter") addNow();
+      });
+      row.append(input, button("Add", "Add this term", addNow));
+      if (e.user) {
+        row.appendChild(button("Delete entry", "Delete this entry of yours", () => {
+          layer = removeEntry(layer, e.id);
+          apply(`Deleted ${e.label}`);
+        }));
+      }
+      bodyEl.appendChild(row);
+      return bodyEl;
+    };
+    if (det.open) det.appendChild(buildBody());
+    det.addEventListener("toggle", () => {
+      if (det.open) {
+        lexUi.open.add(e.id);
+        if (!det.querySelector(".magik-ana-ent-body")) det.appendChild(buildBody());
+      } else {
+        lexUi.open.delete(e.id);
+      }
+    });
+    return det;
+  }
+
+  function newEntryForm() {
+    const det = h("details", "magik-ana-sec");
+    det.open = lexUi.formOpen;
+    det.addEventListener("toggle", () => (lexUi.formOpen = det.open));
+    det.appendChild(h("summary", null, "New entry"));
+    const form = h("div", "magik-ana-form");
+    const d = lexUi.draft;
+    const sec = h("select");
+    sec.setAttribute("aria-label", "Section");
+    for (const s of SECTIONS) {
+      const o = h("option", null, SECTION_META[s].title);
+      o.value = s;
+      sec.appendChild(o);
+    }
+    sec.value = d.section;
+    sec.addEventListener("change", () => (d.section = sec.value));
+    const label = h("input");
+    label.placeholder = "label shown in the UI (Hair, Lens, \u2026)";
+    label.value = d.label;
+    label.setAttribute("aria-label", "Label");
+    label.addEventListener("input", () => (d.label = label.value));
+    const weight = h("select");
+    weight.setAttribute("aria-label", "Weight");
+    for (const w of ["strong", "medium", "weak"]) {
+      const o = h("option", null, w);
+      o.value = w;
+      weight.appendChild(o);
+    }
+    weight.value = d.weight;
+    weight.addEventListener("change", () => (d.weight = weight.value));
+    const scope = h("select");
+    scope.setAttribute("aria-label", "Scope");
+    for (const [v, t] of [["piece", "whole clause"], ["match", "matched words only"]]) {
+      const o = h("option", null, t);
+      o.value = v;
+      scope.appendChild(o);
+    }
+    scope.value = d.scope;
+    scope.addEventListener("change", () => (d.scope = scope.value));
+    const terms = h("textarea");
+    terms.placeholder = "one term per line";
+    terms.value = d.terms;
+    terms.setAttribute("aria-label", "Terms");
+    terms.addEventListener("input", () => (d.terms = terms.value));
+    const msg = h("div", "magik-ana-note");
+    const create = button("Create entry", "Add this entry to your lexicon", () => {
+      const r = addEntry(layer, { section: d.section, label: d.label, weight: d.weight, scope: d.scope, terms: d.terms.split(/\n/).map((t) => t.trim()).filter(Boolean) });
+      if (r.problems.length) {
+        msg.textContent = r.problems.join("; ");
+        return;
+      }
+      layer = r.layer;
+      lexUi.draft = { section: d.section, label: "", weight: "medium", scope: "piece", terms: "" };
+      lexUi.open.add(r.id);
+      lexUi.formOpen = false;
+      apply(`Created ${d.label.trim()}`);
+    });
+    const row = h("div", "magik-ana-row");
+    row.append(sec, weight, scope);
+    form.append(row, label, terms, create, msg);
+    det.appendChild(form);
+    return det;
+  }
+
+  // ------------------------------------------------------------ misc
+  function doCopy(text, message) {
+    Promise.resolve()
+      .then(() => copy(text))
+      .then(() => (status = message))
+      .catch(() => (status = "Copy failed \u2014 select the text instead"))
+      .then(() => {
+        if (root.isConnected && (ui.tab || "sorted") === "sorted") render();
+      });
+  }
+
+  // ------------------------------------------------------------ public api
+  let timer = null;
+  const api = {
+    root,
+    refresh,
+    setTab,
+    select,
+    layer: () => layer,
+    state: () => ({ tab: ui.tab === "lexicon" ? "lexicon" : "sorted", selected, result, flat, status, errors: lex.errors }),
+    retarget(next) {
+      target = {
+        getSource: next.getSource || target.getSource,
+        title: next.title ?? target.title,
+        reveal: "reveal" in next ? next.reveal : target.reveal,
+        getScale: "getScale" in next ? next.getScale : target.getScale,
+      };
+      status = "";
+      refresh(true);
+    },
+    close() {
+      if (timer !== null) clearTimer(timer);
+      timer = null;
+      saveGeometry();
+      root.remove();
+      if (api.onClose) api.onClose();
+    },
+    open(parent = doc.body) {
+      parent.appendChild(root);
+      place();
+      refresh(true);
+      if (timer === null) timer = setTimer(() => refresh(false), POLL_MS);
+      return api;
+    },
+  };
+  return api;
+}
+
+async function defaultCopy(doc, win, text) {
+  if (win.navigator && win.navigator.clipboard && win.navigator.clipboard.writeText) return win.navigator.clipboard.writeText(text);
+  const ta = doc.createElement("textarea");
+  ta.value = text;
+  doc.body.appendChild(ta);
+  ta.select();
+  const ok = doc.execCommand && doc.execCommand("copy");
+  ta.remove();
+  if (!ok) throw new Error("copy failed");
+  return undefined;
+}
+
+let current = null;
+export function openAnatomy(opts = {}) {
+  if (current && current.root.isConnected) {
+    current.retarget(opts);
+    current.root.focus();
+    return current;
+  }
+  current = createAnatomyWidget(opts);
+  current.onClose = () => {
+    current = null;
+  };
+  current.open();
+  return current;
+}
