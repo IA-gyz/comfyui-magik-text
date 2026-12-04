@@ -15,7 +15,8 @@ and support for comments inside prompts.
   its own just under its toolbar, with `Fit Panel` and `Fit Text` buttons on the
   right: `Fit Panel` auto-sizes the panel's height to its text, `Fit Text`
   adjusts the panel's font size so the text fits the panel height without
-  scrolling. Each panel has its own ✕ close button; closing a panel
+  scrolling. `Anatomy` opens the prompt sorter for that panel (see
+  [Anatomy](#anatomy-prompt-sorter)). Each panel has its own ✕ close button; closing a panel
   removes it and its output (values of the panels above shift up). A panel
   cannot be closed while its own output, or the output of any later panel (which would shift up), is connected. Each panel also has a ⧉ duplicate
   button; duplicating adds a copy of the panel (text, wildcards, collapsed state
@@ -106,6 +107,28 @@ textarea. It provides:
   highlighted and clicking it expands the panel again). The
   state is stored per panel in the workflow and restored on reload / tab switch.
 
+## Anatomy (prompt sorter)
+
+The `Anatomy` button on a panel's title row opens a floating panel that sorts that
+panel's prompt into six sections, without any LLM: **Scene** (what happens, and when),
+**Persona** (who or what, and how they look), **Atmosphere & location**, **Camera & style**,
+**Other** (audio, dialogue, references and technical settings, sub-grouped by label) and
+**Avoid**. It sorts the text the node actually outputs (comments removed) and re-sorts
+while you type. Text no rule recognizes is listed as **Unsorted**, never dropped.
+
+- **Sorted tab**: one card per section with a label pill per item, per-card `Copy` and
+  `Copy all`. `Source` shows your prompt with every item underlined in its section color;
+  clicking an item highlights it there, and `⌖` selects the same words in the panel.
+- **Fixing a result**: `⚑` on any item shows which lexicon term matched (`✕` stops it
+  matching) and lets you pick words and add them as a term to any entry.
+- **Lexicon tab**: every entry with its terms, an on/off switch per entry, new entries,
+  `Export` / `Import` as JSON, and `Reset mine`. Your changes are stored in the browser
+  (`magik-text.anatomy-lexicon.v1`, like the cards) on top of the shipped defaults, so an
+  update never overwrites them. Syntax and fields: [docs/anatomy-lexicon.md](docs/anatomy-lexicon.md).
+- The panel uses the UI size of the node it was opened from (that node's `ui` slider, also
+  while you move it), can be dragged and resized, and remembers its position
+  (`magik-text.anatomy-ui.v1`). `Esc` closes it.
+
 ## Comments
 
 Commented parts of a prompt are **not part of the output**. Two comment forms
@@ -135,6 +158,10 @@ commenting and uncommenting freely.
 
 ## Changelog
 
+- **Anatomy prompt sorter**: new `Anatomy` button on every panel's title row opens a
+  floating, deterministic (no LLM) sorter with an editable lexicon; see
+  [Anatomy](#anatomy-prompt-sorter). Tuned on MiniMax H3 style prompts (timelines,
+  reference tags, dialogue, audio lists, constraints).
 - **Collapsed panels are no longer a thin sliver**: the title row stays
   visible when collapsed and the collapsed height follows the scaled chrome
   (menu row + toolbar + title row, min 48 px) instead of a fixed 48 px.
@@ -179,8 +206,17 @@ git clone https://github.com/IA-gyz/comfyui-magik-text.git
 
 ## Development
 
-Run the comment-stripping tests with:
+Run the Python tests (comment stripping, panels, node classes) with:
 
 ```bash
 python -m unittest discover -s tests -v
 ```
+
+Run the JavaScript tests (Node 22.7 or newer) with:
+
+```bash
+for t in tests/test_*.mjs; do node "$t"; done
+```
+
+`test_prompt_anatomy_ui.mjs` and `test_anatomy_integration.mjs` drive the widget in a
+simulated browser and need `jsdom` (`npm i -D jsdom`); without it they report `skipped`.
