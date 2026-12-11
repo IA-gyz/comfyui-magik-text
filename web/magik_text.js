@@ -1132,6 +1132,7 @@ class MagikTextEditor {
       title: () => this.panelTitleInput?.value || "text",
       getSource: () => this.getValue(),
       getScale: () => this.getUiScale(),
+      isAlive: () => this.root.isConnected,
       reveal: (start, end) => {
         this.ta.focus();
         this.ta.setSelectionRange(start, end);

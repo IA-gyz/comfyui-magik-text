@@ -127,7 +127,10 @@ while you type. Text no rule recognizes is listed as **Unsorted**, never dropped
   update never overwrites them. Syntax and fields: [docs/anatomy-lexicon.md](docs/anatomy-lexicon.md).
 - The panel uses the UI size of the node it was opened from (that node's `ui` slider, also
   while you move it), can be dragged and resized, and remembers its position
-  (`magik-text.anatomy-ui.v1`). `Esc` closes it.
+  (`magik-text.anatomy-ui.v1`). `Esc` closes it. It always opens fully inside the window (at 100%
+  about a quarter of a laptop screen; a large UI size is capped so the panel can still fit),
+  re-fits when you resize the window, and closes itself when its panel is deleted or the
+  workflow is switched.
 
 ## Comments
 

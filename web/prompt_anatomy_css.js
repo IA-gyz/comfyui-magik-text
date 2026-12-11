@@ -21,8 +21,8 @@ export const ANATOMY_CSS = `
   display: flex;
   flex-direction: column;
   box-sizing: border-box;
-  min-width: calc(320px * var(--u));
-  min-height: calc(220px * var(--u));
+  min-width: min(calc(320px * var(--u)), 96vw);
+  min-height: min(calc(220px * var(--u)), 94vh);
   max-width: 96vw;
   max-height: 94vh;
   resize: both;

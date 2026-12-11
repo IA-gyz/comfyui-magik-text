@@ -3,8 +3,8 @@
 // the lexicon from the results. Plain DOM, text is only ever set with textContent. No ComfyUI
 // imports and no side effects on import (ComfyUI auto-loads every .js under web/).
 //
-// openAnatomy({ getSource, title, reveal, getScale })   singleton: reopening retargets the same widget
-// createAnatomyWidget({ document, storage, getSource, title, reveal, getScale, setInterval, clearInterval, clipboard })
+// openAnatomy({ getSource, title, reveal, getScale, isAlive })   singleton: reopening retargets the same widget
+// createAnatomyWidget({ document, storage, getSource, title, reveal, getScale, isAlive, setInterval, clearInterval, clipboard })
 
 import { sortPrompt } from "./prompt_sort.js";
 import { DEFAULT_LEXICON } from "./prompt_sort_lexicon.js";
@@ -18,6 +18,12 @@ import { ANATOMY_CSS } from "./prompt_anatomy_css.js";
 export const UI_KEY = "magik-text.anatomy-ui.v1";
 export const POLL_MS = 400;
 const STYLE_ID = "magik-ana-style";
+const DEFAULT_W = 440; // css px at 100% UI size
+const DEFAULT_H = 640;
+const FIT_W = 420; // the widget needs about this much room per 100% of UI size
+const FIT_H = 340;
+const MARGIN = 16; // never closer than this to the window edges when it must shrink
+const MIN_SCALE = 0.5;
 
 export const SECTION_META = {
   scene: { title: "Scene", hint: "what happens, and when" },
@@ -84,7 +90,7 @@ export function createAnatomyWidget(opts = {}) {
   const setTimer = opts.setInterval || ((fn, ms) => win.setInterval(fn, ms));
   const clearTimer = opts.clearInterval || ((id) => win.clearInterval(id));
   const copy = opts.clipboard || ((text) => defaultCopy(doc, win, text));
-  let target = { getSource: opts.getSource || (() => ""), title: opts.title ?? "Prompt", reveal: opts.reveal || null, getScale: opts.getScale || null };
+  let target = { getSource: opts.getSource || (() => ""), title: opts.title ?? "Prompt", reveal: opts.reveal || null, getScale: opts.getScale || null, isAlive: opts.isAlive || null };
 
   const h = (tag, cls, text) => {
     const node = doc.createElement(tag);
@@ -155,7 +161,12 @@ export function createAnatomyWidget(opts = {}) {
   const body = h("div", "magik-ana-body");
   root.append(head, tabs, sub, body);
 
-  // The node's own UI size (its `ui` slider) drives the widget, set on the widget root as --u.
+  const viewport = () => ({ vw: win.innerWidth || 1280, vh: win.innerHeight || 800 });
+
+  // The node's own UI size (its `ui` slider) drives the widget, set on the widget root as --u. It is
+  // capped so the widget (about 420 x 340 css px at 100%) can always fit the window: on a small window a
+  // 500% node scale would otherwise need a panel wider than the screen.
+  let scaleNow = 1;
   const applyScale = () => {
     let u = NaN;
     try {
@@ -164,19 +175,40 @@ export function createAnatomyWidget(opts = {}) {
       /* host gone: keep the last scale */
       return;
     }
-    if (Number.isFinite(u) && u > 0) root.style.setProperty("--u", String(u));
-    else root.style.removeProperty("--u");
+    if (Number.isFinite(u) && u > 0) {
+      const { vw, vh } = viewport();
+      scaleNow = Math.round(Math.max(MIN_SCALE, Math.min(u, (vw - MARGIN) / FIT_W, (vh - MARGIN) / FIT_H)) * 1000) / 1000;
+      root.style.setProperty("--u", String(scaleNow));
+    } else {
+      scaleNow = 1;
+      root.style.removeProperty("--u");
+    }
   };
 
+  // Size: a remembered size wins; otherwise it follows the UI size, but never more than the window allows
+  // (and at most 70% of its height). Position: always fully inside the window.
   const place = () => {
-    const vw = win.innerWidth || 1280;
-    const vh = win.innerHeight || 800;
-    const w = Math.min(ui.w || 460, vw - 16);
-    const hh = Math.min(ui.h || 640, vh - 16);
-    root.style.width = `${w}px`;
-    root.style.height = `${hh}px`;
-    root.style.left = `${clamp(ui.x ?? vw - w - 24, 0, Math.max(0, vw - 80))}px`;
-    root.style.top = `${clamp(ui.y ?? 72, 0, Math.max(0, vh - 40))}px`;
+    applyScale();
+    const { vw, vh } = viewport();
+    const w = Math.min(ui.w || DEFAULT_W * scaleNow, vw - MARGIN);
+    const hh = Math.min(ui.h || Math.min(DEFAULT_H * scaleNow, 0.7 * vh), vh - MARGIN);
+    root.style.width = `${Math.round(w)}px`;
+    root.style.height = `${Math.round(hh)}px`;
+    root.style.left = `${Math.round(clamp(ui.x ?? vw - w - 24, 0, Math.max(0, vw - w)))}px`;
+    root.style.top = `${Math.round(clamp(ui.y ?? 72, 0, Math.max(0, vh - hh)))}px`;
+  };
+  // The window shrank (or the scale changed): pull the panel back inside.
+  const fit = () => {
+    if (!root.isConnected) return;
+    applyScale();
+    const { vw, vh } = viewport();
+    const r = root.getBoundingClientRect();
+    const w = Math.min(r.width || parseFloat(root.style.width) || DEFAULT_W, vw - MARGIN);
+    const hh = Math.min(r.height || parseFloat(root.style.height) || DEFAULT_H, vh - MARGIN);
+    root.style.width = `${Math.round(w)}px`;
+    root.style.height = `${Math.round(hh)}px`;
+    root.style.left = `${Math.round(clamp(r.left || parseFloat(root.style.left) || 0, 0, Math.max(0, vw - w)))}px`;
+    root.style.top = `${Math.round(clamp(r.top || parseFloat(root.style.top) || 0, 0, Math.max(0, vh - hh)))}px`;
   };
   const saveGeometry = () => {
     const r = root.getBoundingClientRect();
@@ -209,6 +241,18 @@ export function createAnatomyWidget(opts = {}) {
 
   // ------------------------------------------------------------ sorting
   function refresh(force = false) {
+    if (target.isAlive) {
+      let alive = true;
+      try {
+        alive = target.isAlive() !== false;
+      } catch {
+        /* a glitching host never closes the widget on you */
+      }
+      if (!alive) {
+        api.close();
+        return;
+      }
+    }
     applyScale();
     let src;
     try {
@@ -754,6 +798,7 @@ export function createAnatomyWidget(opts = {}) {
         title: next.title ?? target.title,
         reveal: "reveal" in next ? next.reveal : target.reveal,
         getScale: "getScale" in next ? next.getScale : target.getScale,
+        isAlive: "isAlive" in next ? next.isAlive : target.isAlive,
       };
       status = "";
       refresh(true);
@@ -761,12 +806,14 @@ export function createAnatomyWidget(opts = {}) {
     close() {
       if (timer !== null) clearTimer(timer);
       timer = null;
+      win.removeEventListener("resize", fit);
       saveGeometry();
       root.remove();
       if (api.onClose) api.onClose();
     },
     open(parent = doc.body) {
       parent.appendChild(root);
+      win.addEventListener("resize", fit);
       place();
       refresh(true);
       if (timer === null) timer = setTimer(() => refresh(false), POLL_MS);
