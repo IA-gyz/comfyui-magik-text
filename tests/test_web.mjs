@@ -6,21 +6,24 @@ import vm from "node:vm";
 import { stripCommentsWithMap, originalRange } from "../web/prompt_comments.js";
 
 const here = dirname(fileURLToPath(import.meta.url));
-const src = readFileSync(join(here, "..", "web", "magik_text.js"), "utf8");
+// After the magik_text.js split, stripComments lives in the editor module and
+// processDynamicPrompt in the panels module.
+const editorSrc = readFileSync(join(here, "..", "web", "magik_text_editor.js"), "utf8");
+const panelsSrc = readFileSync(join(here, "..", "web", "magik_text_panels.js"), "utf8");
 
-function extractTopLevelFunction(name, nextMarker) {
-  const start = src.indexOf(`function ${name}(`);
-  assert.notEqual(start, -1, `function ${name} not found in web/magik_text.js`);
-  const end = src.indexOf(nextMarker, start);
+function extractTopLevelFunction(source, where, name, nextMarker) {
+  const start = source.indexOf(`function ${name}(`);
+  assert.notEqual(start, -1, `function ${name} not found in ${where}`);
+  const end = source.indexOf(nextMarker, start);
   assert.notEqual(end, -1, `end marker not found after ${name}`);
   // Trailing newline: chunks are concatenated below, and a chunk that ends in a
   // comment line would otherwise swallow the next chunk's first line.
-  return src.slice(start, end) + "\n";
+  return source.slice(start, end) + "\n";
 }
 
 const code =
-  extractTopLevelFunction("stripComments", "\nfunction processDynamicPrompt") +
-  extractTopLevelFunction("processDynamicPrompt", "\nfunction loadCards") +
+  extractTopLevelFunction(editorSrc, "web/magik_text_editor.js", "stripComments", "\nfunction loadCards") +
+  extractTopLevelFunction(panelsSrc, "web/magik_text_panels.js", "processDynamicPrompt", "\nfunction setPanelVisible") +
   "\nglobalThis.stripComments = stripComments;\nglobalThis.processDynamicPrompt = processDynamicPrompt;\n";
 
 const sandbox = {};

@@ -1,11 +1,11 @@
 // Comment stripping with an offset map, for the Anatomy widget.
 //
-// Same rules as stripComments() in magik_text.js and strip_comments() in comment_strip.py
+// Same rules as stripComments() in magik_text_editor.js and strip_comments() in comment_strip.py
 // (a `#` as the first non-space character of a line, and /* ... */ blocks, are removed;
 // everything else is kept). Additionally returns `map`, where map[i] is the index in the
 // original text of the i-th kept character, so a span in the stripped text can be selected
 // in the original text. tests/test_web.mjs proves parity between this module and
-// the magik_text.js copy; both mirror the backend rules tested by
+// the magik_text_editor.js copy; both mirror the backend rules tested by
 // tests/test_comment_strip.py.
 
 export function stripCommentsWithMap(text) {

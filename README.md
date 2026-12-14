@@ -227,7 +227,8 @@ Run the JavaScript tests (Node 22.7 or newer) with:
 for t in tests/test_*.mjs; do node "$t"; done
 ```
 
-`tests/test_web.mjs` extracts `stripComments` and `processDynamicPrompt` from
-`web/magik_text.js` and checks them against the same rules as the Python tests,
+`tests/test_web.mjs` extracts `stripComments` from `web/magik_text_editor.js` and
+`processDynamicPrompt` from `web/magik_text_panels.js` and checks them against the
+same rules as the Python tests,
 plus parity between `stripComments` and `web/prompt_comments.js`
 (`stripCommentsWithMap`/`originalRange`, used by the Anatomy widget).

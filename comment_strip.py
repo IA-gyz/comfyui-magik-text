@@ -16,7 +16,7 @@ This is the backend copy of a rule set implemented in three places that must
 stay in sync:
 
 - ``comment_strip.py`` (this file) — backend stripping for node execution.
-- ``stripComments()`` in ``web/magik_text.js`` — frontend stats/preview path.
+- ``stripComments()`` in ``web/magik_text_editor.js`` — frontend stats/preview path.
 - ``stripCommentsWithMap()`` in ``web/prompt_comments.js`` — Anatomy widget;
   same rules plus an offset map back to the original text.
 
