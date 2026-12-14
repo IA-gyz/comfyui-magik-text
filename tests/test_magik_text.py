@@ -152,6 +152,39 @@ class Text7ConcatTests(unittest.TestCase):
         self.assertEqual(out[0], "a  c")
         self.assertEqual(out[1], "\nkept")
 
+    def test_escaped_backslash_is_literal(self):
+        # "\\n" is an escaped backslash followed by "n", not a newline escape.
+        self.assertEqual(self.run_node("\\\\n")[-1], "1\\n2\\n3\\n4\\n5\\n6\\n7")
+
+    def test_missing_widgets_default_to_empty(self):
+        # An API-style prompt may omit widgets entirely; the node must not raise.
+        out = mt.MagikText7Concat.execute(text1="a", text2="b", delimiter=",")
+        self.assertEqual(out[:7], ("a", "b", "", "", "", "", ""))
+        self.assertEqual(out[-1], "a,b,,,,,")
+
+    def test_no_arguments_at_all(self):
+        out = mt.MagikText7Concat.execute()
+        self.assertEqual(out[-1], ",,,,,,")
+
+    def test_none_values_are_cleaned(self):
+        out = mt.MagikText7Concat.execute(text1=None, text2="b", delimiter=",")
+        self.assertEqual(out[0], "")
+        self.assertEqual(out[-1], ",b,,,,,")
+
+
+class CleanTests(unittest.TestCase):
+    def test_none_and_undefined_become_empty(self):
+        self.assertEqual(mt._clean(None), "")
+        self.assertEqual(mt._clean("undefined"), "")
+
+    def test_other_strings_pass_through(self):
+        self.assertEqual(mt._clean("a # b"), "a # b")
+        self.assertEqual(mt._clean(""), "")
+
+    def test_non_strings_are_converted(self):
+        self.assertEqual(mt._clean(0), "0")
+        self.assertEqual(mt._clean(3.5), "3.5")
+
 
 if __name__ == "__main__":
     unittest.main()

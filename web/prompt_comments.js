@@ -4,7 +4,9 @@
 // (a `#` as the first non-space character of a line, and /* ... */ blocks, are removed;
 // everything else is kept). Additionally returns `map`, where map[i] is the index in the
 // original text of the i-th kept character, so a span in the stripped text can be selected
-// in the original text. tests/test_prompt_comments.mjs proves parity with magik_text.js.
+// in the original text. tests/test_web.mjs proves parity between this module and
+// the magik_text.js copy; both mirror the backend rules tested by
+// tests/test_comment_strip.py.
 
 export function stripCommentsWithMap(text) {
   const src = typeof text === "string" ? text : "";

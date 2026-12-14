@@ -2,10 +2,22 @@ import { app } from "../../scripts/app.js";
 import { openAnatomy as openAnatomyWidget } from "./prompt_anatomy_ui.js";
 
 const EDITOR_HEIGHT = 200;
+// Height floors, in px (pre-UI-scale). MIN_HEIGHT is the minimum the editor's
+// configured height may be set to (setHeight clamps to it). MIN_BODY_HEIGHT is
+// the minimum visible TEXT AREA on top of the chrome rows (menu/toolbar/cards/
+// title/handle); the rendered height is max(configured, chrome + MIN_BODY_HEIGHT)
+// (see currentHeight()), so at large UI scales the node can end up taller than
+// MIN_HEIGHT. COLLAPSED_HEIGHT is likewise only a FLOOR, not the collapsed
+// height: collapsed renders max(COLLAPSED_HEIGHT, chromeHeight()) so the chrome
+// rows stay usable when scaled up.
 const MIN_HEIGHT = 120;
 const COLLAPSED_HEIGHT = 48;
 const MIN_BODY_HEIGHT = 48;
 const DEFAULT_FONT_SIZE = 24;
+// Tooltip for the "Fit Text" button; fitText() rewrites it when the 8 px floor
+// cannot make the text fit (see fitText()).
+const FIT_TEXT_HINT =
+  "Fit Text: adjust this panel's font size so the text fits the panel height without scrolling";
 const INDENT = "  ";
 const CARDS_KEY = "magik-text.cards.v1";
 const CARDS_EVENT = "magik-text-cards-changed";
@@ -404,6 +416,14 @@ function highlight(value) {
   return out + "\n";
 }
 
+// One of three synchronized implementations of the comment rules (a `#` as the
+// first non-space character of a line, and /* ... */ blocks, are removed;
+// everything else — including `//` and mid-line `#` — is kept):
+// - comment_strip.py:strip_comments() (backend)
+// - web/prompt_comments.js:stripCommentsWithMap() (Anatomy widget; same rules
+//   plus an offset map back to the original text)
+// tests/test_comment_strip.py and tests/test_web.mjs (incl. parity between the
+// two JS copies) keep them in sync. If you change the rules, change all three.
 function stripComments(text) {
   if (!text) return "";
   let out = "";
@@ -429,6 +449,17 @@ function stripComments(text) {
   return out;
 }
 
+// Intentional reimplementation of the ComfyUI frontend's dynamic-prompt
+// processing (comfyui_frontend_package 1.59, formatUtil bundle, used by the
+// built-in Comfy.DynamicPrompts extension). Core strips comments with
+// /\/\*[\s\S]*?\*\/|\/\/.*.*/g — its `//.*` alternative matches `//` ANYWHERE
+// in a line and truncates URLs ("https://host" becomes "https:"). This version
+// only strips `//` when it starts a line (after optional horizontal
+// whitespace), so URLs survive; tests/test_web.mjs pins that ("url is not
+// truncated", "mid-line // is kept"). Do not replace this with the core
+// implementation. The {a|b} choice-block parsing below mirrors core's
+// semantics (nested blocks, backslash escapes); this version additionally
+// keeps a trailing backslash instead of emitting a literal "undefined".
 function processDynamicPrompt(input) {
   const strip = (str) =>
     str.replace(/\/\*[\s\S]*?\*\//g, "").replace(/(^|\n)[ \t]*\/\/[^\n]*/g, "$1");
@@ -1152,6 +1183,9 @@ class MagikTextEditor {
     if (wasCollapsed) this.root.classList.add("magik-collapsed");
     this.setHeight(Math.max(MIN_HEIGHT, chrome + MIN_BODY_HEIGHT, Math.ceil(contentH + chrome)), true);
     if (this.onHeightChanged) this.onHeightChanged(true);
+    // Refresh the stats line so a stale "Fit Text overflow" warning clears now
+    // that the panel has grown (see fitText()).
+    this.updateStats();
   }
 
   fitText() {
@@ -1170,7 +1204,8 @@ class MagikTextEditor {
     let hi = Math.max(8, Math.ceil(avail / (1.5 * this.getUiScale())) + 2);
     this.setFontSize(lo, false);
     let best = lo;
-    if (measure() <= avail) {
+    const fitsAtMin = measure() <= avail;
+    if (fitsAtMin) {
       while (lo < hi) {
         const mid = Math.ceil((lo + hi) / 2);
         this.setFontSize(mid, false);
@@ -1184,6 +1219,22 @@ class MagikTextEditor {
     }
     this.setFontSize(best, true);
     if (wasCollapsed) this.root.classList.add("magik-collapsed");
+    // Surface when the 8 px floor could not make the text fit instead of
+    // failing silently: the button tooltip keeps the explanation, and the stats
+    // line shows a short warning until the next render() replaces it. autofit()
+    // also refreshes the stats, so growing the panel clears it right away.
+    if (this.fitTextBtn) {
+      this.fitTextBtn.title = fitsAtMin
+        ? FIT_TEXT_HINT
+        : "Fit Text: the text still overflows at the 8 px minimum font size — grow the panel with Fit Panel, or shorten the text";
+    }
+    if (fitsAtMin) {
+      this.updateStats();
+    } else {
+      this.stats.textContent = "⚠ text too long — grow panel (Fit Panel)";
+      this.stats.title =
+        "Fit Text reached the 8 px minimum font size and the text still scrolls. Grow the panel with Fit Panel, or shorten the text.";
+    }
   }
 
   setPanelTitle(title, onChange) {
@@ -1196,19 +1247,24 @@ class MagikTextEditor {
     input.value = title;
     input.spellcheck = false;
     input.title = "Panel title — also used as this panel's output label";
+    // Read the CURRENT title from the editor (not a value captured at setup): closing or
+    // duplicating panels shifts titles between slots, and a stale comparison would revert a
+    // legitimate rename or let one through.
     input.addEventListener("change", () => {
       const v = input.value.trim();
-      if (v && v !== title) onChange(v);
-      else input.value = title;
+      const current = this.currentTitle ?? title;
+      if (v && v !== current) onChange(v);
+      else input.value = current;
     });
     this.panelTitleInput = input;
+    this.currentTitle = title;
     this.titleRow.appendChild(input);
     if (!this.autofitBtn) {
       this.autofitBtn = el("button", "magik-autofit", "Fit Panel");
       this.autofitBtn.title = "Fit Panel: resize this panel's height to fit its text (grows or shrinks, min 120 px)";
       this.autofitBtn.addEventListener("click", () => this.autofit());
       this.fitTextBtn = el("button", "magik-autofit", "Fit Text");
-      this.fitTextBtn.title = "Fit Text: adjust this panel's font size so the text fits the panel height without scrolling";
+      this.fitTextBtn.title = FIT_TEXT_HINT;
       this.fitTextBtn.addEventListener("click", () => this.fitText());
       this.anatomyBtn = el("button", "magik-autofit", "Anatomy");
       this.anatomyBtn.title = "Anatomy: sort this panel's prompt (comments removed) into scene, persona, atmosphere, camera/style, other and avoid, with an editable lexicon";
@@ -1218,6 +1274,7 @@ class MagikTextEditor {
   }
 
   setPanelTitleValue(title) {
+    this.currentTitle = title;
     if (this.panelTitleInput && document.activeElement !== this.panelTitleInput) {
       this.panelTitleInput.value = title;
     }
@@ -1494,7 +1551,11 @@ function setupPanelsNode(node) {
     return out;
   };
   const reloadLinks = () => {
-    links = normalizeLinks(linksWidget?.value);
+    // Drop links that point at a panel beyond the current count: the count can shrink without
+    // going through closePanel (a loaded workflow, or the count widget), and a stale link would
+    // otherwise concatenate an empty panel value into a concat output.
+    const n = Math.min(MAX_PANELS, Math.max(1, parseInt(countWidget.value, 10) || 1));
+    links = normalizeLinks(linksWidget?.value).filter(([a, b]) => a < n && b < n);
   };
   const saveLinks = () => {
     if (linksWidget) linksWidget.value = JSON.stringify(links);
@@ -1567,6 +1628,9 @@ function setupPanelsNode(node) {
 
   const renamePanel = (i, title) => {
     titles[i] = title;
+    // Keep the editor's current title in sync so a later change event compares against the
+    // live title, not the one captured when the node was created.
+    if (editors[i]) editors[i].currentTitle = title;
     const out = node.outputs[i];
     if (out) out.label = panelLabel(i);
     node.setDirtyCanvas(true, true);
@@ -1601,10 +1665,12 @@ function setupPanelsNode(node) {
       // Rebuild the outputs only when the layout actually differs (e.g. after a
       // panel add/remove or a legacy padded layout). When it already matches —
       // the common case after a browser refresh — the slots and all their links
-      // are left completely untouched. Existing slots are matched by NAME (not
-      // position, which an early sync with default widget values can get wrong),
-      // new slots are created via addOutput so they are real slot objects, and
-      // existing links are remapped by the old slot's name.
+      // are left completely untouched. Existing slots are matched by NAME, not
+      // position: on workflow load a sync can run while the count widget still
+      // holds its default, and positional matching then shuffles slots and
+      // disconnects the user's wires — the refresh-disconnect bug that name
+      // matching replaced. New slots are created via addOutput so they are real
+      // slot objects, and existing links are remapped by the old slot's name.
       for (let s = oldOutputs.length - 1; s >= 0; s--) {
         const name = oldOutputs[s]?.name;
         if (name && !desiredNames.includes(name)) node.removeOutput(s);
@@ -1619,12 +1685,21 @@ function setupPanelsNode(node) {
           placed.add(s);
         }
       });
+      // Recycle leftover slots for positions nothing matched: addOutput's blanks
+      // (unnamed, never linked) or duplicate-named slots (only the first copy
+      // keeps its position). Reusing them keeps real slot objects in
+      // node.outputs — the array must hold slot instances, not plain data.
       const blanks = node.outputs.filter((o, s) => !placed.has(s));
       for (let i = 0; i < total; i++) {
         if (!newOutputs[i]) newOutputs[i] = blanks.shift();
       }
       for (let i = 0; i < total; i++) newOutputs[i].name = desiredNames[i];
       node.outputs = newOutputs;
+      // Remap this node's outgoing links from old slot names to new positions.
+      // Frontend 1.59 deprecates NodeOutputSlot.links (connectivity is read via
+      // node.isOutputConnected/getOutputNodes), so the authoritative link list
+      // is node.graph.links — keyed by id, each link carrying origin_slot.
+      // Rewriting origin_slot keeps surviving wires attached to the right output.
       const graphLinks = node.graph?.links ?? {};
       for (const id of Object.keys(graphLinks)) {
         const link = graphLinks[id];
@@ -1633,6 +1708,9 @@ function setupPanelsNode(node) {
         const ns = oldName ? desiredNames.indexOf(oldName) : -1;
         if (ns >= 0) link.origin_slot = ns;
       }
+      // Keep slot_index aligned with the new array positions: it is serialized
+      // with the workflow and used as a fallback when resolving output slots,
+      // so a stale index would misroute links in saved workflows.
       for (let i = 0; i < node.outputs.length; i++) {
         const o = node.outputs[i];
         if (o && "slot_index" in o) o.slot_index = i;
@@ -1648,6 +1726,9 @@ function setupPanelsNode(node) {
         out.label = panelLabel(i);
       }
     }
+    // Persist links that reloadLinks() dropped (they pointed past the current count) so the
+    // stored workflow matches what the node actually outputs.
+    if (linksWidget && linksWidget.value !== JSON.stringify(links)) saveLinks();
     links.forEach((link, k) => {
       const out = node.outputs[n + k];
       if (out) {

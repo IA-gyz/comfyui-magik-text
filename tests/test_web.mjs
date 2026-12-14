@@ -3,6 +3,7 @@ import { readFileSync } from "node:fs";
 import { dirname, join } from "node:path";
 import { fileURLToPath } from "node:url";
 import vm from "node:vm";
+import { stripCommentsWithMap, originalRange } from "../web/prompt_comments.js";
 
 const here = dirname(fileURLToPath(import.meta.url));
 const src = readFileSync(join(here, "..", "web", "magik_text.js"), "utf8");
@@ -12,7 +13,9 @@ function extractTopLevelFunction(name, nextMarker) {
   assert.notEqual(start, -1, `function ${name} not found in web/magik_text.js`);
   const end = src.indexOf(nextMarker, start);
   assert.notEqual(end, -1, `end marker not found after ${name}`);
-  return src.slice(start, end);
+  // Trailing newline: chunks are concatenated below, and a chunk that ends in a
+  // comment line would otherwise swallow the next chunk's first line.
+  return src.slice(start, end) + "\n";
 }
 
 const code =
@@ -40,6 +43,38 @@ check("inline block comment", () => assert.equal(stripComments("a /* note */ b")
 check("unterminated block comment runs to end", () => assert.equal(stripComments("a /* never closed"), "a "));
 check("empty", () => assert.equal(stripComments(""), ""));
 check("slash is not a comment", () => assert.equal(stripComments("see https://example.com/a"), "see https://example.com/a"));
+
+// prompt_comments.js:stripCommentsWithMap must strip exactly like stripComments
+// (the three synchronized implementations — see the comments in each file).
+const parityInputs = [
+  "a\n# note\nb",
+  "a\n   # note\nb",
+  "color #ff0000",
+  "a /* note */ b",
+  "a /* never closed",
+  "",
+  "see https://example.com/a",
+  "/* lead */x\n# t\ny /* mid */ z",
+];
+check("stripCommentsWithMap text matches stripComments", () => {
+  for (const s of parityInputs) {
+    assert.equal(stripCommentsWithMap(s).text, stripComments(s), JSON.stringify(s));
+  }
+});
+check("stripCommentsWithMap map points at kept characters", () => {
+  const { text, map } = stripCommentsWithMap("a\n# note\nb");
+  assert.equal(text, "a\n\nb");
+  assert.deepEqual(map, [0, 1, 8, 9]);
+});
+check("originalRange maps a stripped span back to the original", () => {
+  // stripped [0,3) = "a\n\n" -> original [0,9) = "a\n# note\n" (comment included)
+  const { map } = stripCommentsWithMap("a\n# note\nb");
+  assert.deepEqual(originalRange(map, 0, 3), [0, 9]);
+});
+check("originalRange on empty input", () => {
+  const { map } = stripCommentsWithMap("");
+  assert.deepEqual(originalRange(map, 0, 1), [0, 0]);
+});
 
 // processDynamicPrompt
 check("choice block picks an option", () => assert.ok(["a", "b"].includes(processDynamicPrompt("{a|b}")), "bad choice"));

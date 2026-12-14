@@ -44,7 +44,8 @@ and support for comments inside prompts.
 - **Magik Text 7x Concat** (`Magik.Text7Concat`) — seven multiline text boxes
   (`text1`–`text7`) plus a `delimiter`. Outputs each box individually and a
   `concat` output joining all seven with the delimiter. Empty boxes are kept
-  as empty entries. Use the literal `\n` (or `\t`) in the delimiter for newlines (tabs); escapes work anywhere in it, e.g. `, \n`.
+  as empty entries. Use `\n` (or `\t`) in the delimiter for a newline (tab); escapes work
+  anywhere in it, e.g. `, \n`. Write `\\` for a literal backslash.
 
 ## Text editor
 
@@ -124,7 +125,7 @@ while you type. Text no rule recognizes is listed as **Unsorted**, never dropped
 - **Lexicon tab**: every entry with its terms, an on/off switch per entry, new entries,
   `Export` / `Import` as JSON, and `Reset mine`. Your changes are stored in the browser
   (`magik-text.anatomy-lexicon.v1`, like the cards) on top of the shipped defaults, so an
-  update never overwrites them. Syntax and fields: [docs/anatomy-lexicon.md](docs/anatomy-lexicon.md).
+  update never overwrites them. Syntax and fields: [anatomy-lexicon.md](anatomy-lexicon.md).
 - The panel uses the UI size of the node it was opened from (that node's `ui` slider, also
   while you move it), can be dragged and resized, and remembers its position
   (`magik-text.anatomy-ui.v1`). `Esc` closes it. It always opens fully inside the window (at 100%
@@ -161,6 +162,11 @@ commenting and uncommenting freely.
 
 ## Changelog
 
+- **Bug fixes**: the panel title box no longer reverts a legitimate rename after panels are
+  closed or duplicated (it compared against the title captured when the node was created);
+  links that point past the last panel are dropped instead of concatenating an empty value;
+  `Magik Text 7x Concat` no longer raises when a text box is missing from an API prompt, and
+  its delimiter honors `\\` for a literal backslash.
 - **Anatomy prompt sorter**: new `Anatomy` button on every panel's title row opens a
   floating, deterministic (no LLM) sorter with an editable lexicon; see
   [Anatomy](#anatomy-prompt-sorter). Tuned on MiniMax H3 style prompts (timelines,
@@ -221,5 +227,7 @@ Run the JavaScript tests (Node 22.7 or newer) with:
 for t in tests/test_*.mjs; do node "$t"; done
 ```
 
-`test_prompt_anatomy_ui.mjs` and `test_anatomy_integration.mjs` drive the widget in a
-simulated browser and need `jsdom` (`npm i -D jsdom`); without it they report `skipped`.
+`tests/test_web.mjs` extracts `stripComments` and `processDynamicPrompt` from
+`web/magik_text.js` and checks them against the same rules as the Python tests,
+plus parity between `stripComments` and `web/prompt_comments.js`
+(`stripCommentsWithMap`/`originalRange`, used by the Anatomy widget).

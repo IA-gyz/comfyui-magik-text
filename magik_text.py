@@ -7,12 +7,47 @@ CATEGORY = "Magik/Text"
 TEXT_COUNT = 7
 PANEL_COUNT = 10
 
+# Escape sequences the delimiter widget honors. Longest first so "\\n" is matched before "\n";
+# the backslash escape is listed first so "\\n" (escaped backslash + n) is not read as a newline.
+_DELIMITER_ESCAPES = (("\\\\", "\\"), ("\\n", "\n"), ("\\t", "\t"))
+
+
+def _expand_escapes(value):
+    """Replace ``\\n``/``\\t`` with a newline/tab, and ``\\\\`` with a single backslash.
+
+    Single pass, so an escaped backslash (``\\\\``) yields a literal backslash and the
+    characters after it are not re-scanned for escapes.
+    """
+    if not value:
+        return value
+    out = []
+    i = 0
+    n = len(value)
+    while i < n:
+        for escape, replacement in _DELIMITER_ESCAPES:
+            if value.startswith(escape, i):
+                out.append(replacement)
+                i += len(escape)
+                break
+        else:
+            out.append(value[i])
+            i += 1
+    return "".join(out)
+
 
 def _clean(value):
-    """Frontend can hand over the literal string 'undefined' for unset widgets."""
-    if value is None or value == "undefined":
+    """Normalize a widget value to a string.
+
+    The frontend can hand over the literal string ``'undefined'`` for unset widgets, and an
+    API-style prompt may omit a widget entirely (``None``). Both become an empty string; any
+    other value is converted with ``str()`` so a non-string widget value never reaches
+    ``strip_comments``.
+    """
+    if value is None:
         return ""
-    return value
+    if isinstance(value, str):
+        return "" if value == "undefined" else value
+    return str(value)
 
 
 def _panel_names():
@@ -122,14 +157,9 @@ class MagikText7Concat(io.ComfyNode):
         )
 
     @classmethod
-    def execute(cls, text1, text2, text3, text4, text5, text6, text7, delimiter):
+    def execute(cls, text1="", text2="", text3="", text4="", text5="", text6="", text7="", delimiter=","):
         texts = [strip_comments(_clean(t)) for t in (text1, text2, text3, text4, text5, text6, text7)]
-
-        delimiter = (
-            delimiter.replace("\\\\n", "\n").replace("\\\\t", "\t").replace("\\n", "\n").replace("\\t", "\t")
-        )
-
-        concat = delimiter.join(texts)
+        concat = _expand_escapes(_clean(delimiter)).join(texts)
         return io.NodeOutput(*texts, concat)
 
 

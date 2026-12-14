@@ -11,6 +11,19 @@ Two comment forms are recognized and removed from the output:
 Everything else (including ``#`` in the middle of a line) is kept as-is.
 Surrounding whitespace and newlines are preserved; only the comment text
 itself is removed.
+
+This is the backend copy of a rule set implemented in three places that must
+stay in sync:
+
+- ``comment_strip.py`` (this file) — backend stripping for node execution.
+- ``stripComments()`` in ``web/magik_text.js`` — frontend stats/preview path.
+- ``stripCommentsWithMap()`` in ``web/prompt_comments.js`` — Anatomy widget;
+  same rules plus an offset map back to the original text.
+
+Parity tests: ``tests/test_comment_strip.py`` covers this file, and
+``tests/test_web.mjs`` covers the ``magik_text.js`` copy and its parity with
+``prompt_comments.js``. If you change the rules, change all three plus the
+matching fixtures.
 """
 
 
