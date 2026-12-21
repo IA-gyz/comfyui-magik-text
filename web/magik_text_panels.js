@@ -2,7 +2,7 @@
 // (add/close/duplicate, concat links, wildcard + collapse widgets) on top of the
 // editor from magik_text_editor.js. Imported by magik_text.js (extension entry).
 
-import { makeUiScaleController, upgradeWidget } from "./magik_text_editor.js";
+import { makeUiScaleController, stripComments, upgradeWidget } from "./magik_text_editor.js";
 
 const MAX_PANELS = 10;
 const PANEL_NAMES = ["text", ...Array.from({ length: MAX_PANELS - 1 }, (_, i) => `text${i + 2}`)];
@@ -55,7 +55,14 @@ function processDynamicPrompt(input) {
       choice += char;
     }
     options.push(choice);
-    const chosen = options[Math.floor(Math.random() * options.length)];
+    // A choice the backend would comment out entirely is not a usable choice:
+    // picking it sent an empty prompt ~half the time (B1). Drop options that
+    // strip to nothing; keep genuine empty options (`{a|}`) for core parity.
+    // An all-commented block resolves to "" — its text would be stripped from
+    // the output anyway.
+    const live = options.filter((o) => o.trim() === "" || stripComments(o).trim() !== "");
+    if (live.length === 0) return "";
+    const chosen = live[Math.floor(Math.random() * live.length)];
     return processDynamicPrompt(chosen);
   }
   while (i < input.length) {
@@ -181,7 +188,16 @@ function setupPanelsNode(node) {
       widget.dynamicPrompts = false;
       widget.serializeValue = () => {
         const v = editor.getValue();
-        return ww.value === true ? processDynamicPrompt(v) : v;
+        if (ww.value !== true) return v;
+        // Contain pathological input (e.g. thousands of nested `{` overflowing the
+        // recursion): a throw here escapes graphToPrompt uncaught and aborts the
+        // ENTIRE queue with an unattributable error (F4). Fall back to the raw text.
+        try {
+          return processDynamicPrompt(v);
+        } catch (err) {
+          console.warn("[magik-text] dynamic prompt expansion failed; sending raw text", err);
+          return v;
+        }
       };
       editor.setWildcardToggle(() => ww.value === true, (v) => {
         ww.value = v;
@@ -216,7 +232,7 @@ function setupPanelsNode(node) {
 
   let initialized = false;
   let lastCount = 0;
-  const syncPanels = () => {
+  const syncPanels = (opts) => {
     reloadLinks();
     const n = getCount();
     firstEditor.setPanelsLabel(`${n} panel${n === 1 ? "" : "s"}`);
@@ -318,16 +334,23 @@ function setupPanelsNode(node) {
       if (w && editors[i]) editors[i].setCollapsed(w.value === true);
     });
     syncConnections();
-    const cs = node.computeSize();
-    const cur = node.size ?? [0, 0];
-    const w = Math.max(cur[0], cs[0]);
-    if (!initialized) {
-      initialized = true;
-      node.setSize([w, Math.max(cur[1], cs[1])]);
-    } else if (n > lastCount) {
-      node.setSize([w, Math.max(cur[1], cs[1])]);
-    } else if (n < lastCount) {
-      node.setSize([w, cs[1]]);
+    // preserveSize is set by the onConfigure sync after a workflow load: when the
+    // output layout already matches the saved one, keep the size configure restored
+    // instead of grow-only refitting against a computeSize measured on a detached
+    // DOM (the reload-height ratchet, F29). The render pass still grows the node if
+    // the content genuinely exceeds it.
+    if (!(opts && opts.preserveSize && matches)) {
+      const cs = node.computeSize();
+      const cur = node.size ?? [0, 0];
+      const w = Math.max(cur[0], cs[0]);
+      if (!initialized) {
+        initialized = true;
+        node.setSize([w, Math.max(cur[1], cs[1])]);
+      } else if (n > lastCount) {
+        node.setSize([w, Math.max(cur[1], cs[1])]);
+      } else if (n < lastCount) {
+        node.setSize([w, cs[1]]);
+      }
     }
     lastCount = n;
     node.setDirtyCanvas(true, true);
@@ -420,6 +443,9 @@ function setupPanelsNode(node) {
       if (wildWidgets[n]) wildWidgets[n].value = wildWidgets[i] ? wildWidgets[i].value : false;
       if (collapseWidgets[n]) collapseWidgets[n].value = collapseWidgets[i] ? collapseWidgets[i].value : false;
       titles[n] = titles[i] ?? PANEL_NAMES[i];
+      // The new panel starts life with the origin panel's font size (per-panel
+      // scale), applied + persisted under the new panel's own storage key.
+      if (editors[n] && editors[i]) editors[n].setFontSize(editors[i].fontSize, true);
       setCount(n + 1);
     } catch (err) {
       console.error("[magik-text] could not duplicate panel", err);
@@ -481,4 +507,4 @@ function setupPanelsNode(node) {
   syncPanels();
 }
 
-export { setupPanelsNode, panelsControls };
+export { setupPanelsNode, panelsControls, processDynamicPrompt };

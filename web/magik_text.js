@@ -2,7 +2,7 @@
 // (panels — see magik_text_panels.js) and Magik.Text7Concat (text widgets).
 
 import { app } from "../../scripts/app.js";
-import { setupPanelsNode, panelsControls } from "./magik_text_panels.js";
+import { panelsControls, processDynamicPrompt, setupPanelsNode } from "./magik_text_panels.js";
 import { makeUiScaleController, uiScaleConfigured, upgradeWidget } from "./magik_text_editor.js";
 
 const TEXT_FIELDS = {
@@ -28,7 +28,7 @@ app.registerExtension({
         const controls = panelsControls.get(this);
         if (controls) {
           try {
-            controls.sync();
+            controls.sync({ preserveSize: true });
           } catch (err) {
             console.error("[magik-text] panel sync after load failed", err);
           }
@@ -77,7 +77,25 @@ app.registerExtension({
       const widget = node.widgets.find((w) => w.name === name && w.element);
       if (widget) {
         const editor = upgradeWidget(widget, name);
-        if (editor) textEditors.push(editor);
+        if (editor) {
+          textEditors.push(editor);
+          // The schema's dynamic_prompts=True makes the core Comfy.DynamicPrompts
+          // extension wrap these widgets with its `//`-anywhere comment stripper,
+          // which truncates URLs ("https://host" → "https:") at every queue (F3).
+          // Replace it with the pack's line-start-`//`-safe implementation — the
+          // same swap setupPanelsNode does for Magik.Text panels — and contain
+          // pathological input instead of letting a throw abort the whole queue.
+          widget.dynamicPrompts = false;
+          widget.serializeValue = () => {
+            const v = editor.getValue();
+            try {
+              return processDynamicPrompt(v);
+            } catch (err) {
+              console.warn("[magik-text] dynamic prompt expansion failed; sending raw text", err);
+              return v;
+            }
+          };
+        }
       }
     }
     if (textEditors.length) makeUiScaleController(node, () => textEditors);

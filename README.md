@@ -19,8 +19,8 @@ and support for comments inside prompts.
   [Anatomy](#anatomy-prompt-sorter)). Each panel has its own ✕ close button; closing a panel
   removes it and its output (values of the panels above shift up). A panel
   cannot be closed while its own output, or the output of any later panel (which would shift up), is connected. Each panel also has a ⧉ duplicate
-  button; duplicating adds a copy of the panel (text, wildcards, collapsed state
-  and title) as a new panel after the last one, up to 10 panels. Each panel also has
+  button; duplicating adds a copy of the panel (text, wildcards, collapsed state,
+  title and font size) as a new panel after the last one, up to 10 panels. Each panel also has
   a colored badge button labeled with the panel's index (1, 2, …): press and drag
   from one panel's badge onto another panel to concatenate them — the node gains a
   new output, placed right after the last panel's output, labeled with the joined
@@ -80,7 +80,9 @@ textarea. It provides:
   the new size is applied when the slider is released — while dragging, only the
   label updates, so rescaling does not flicker): one value per node that scales the whole panel UI
   (toolbar, cards, text and handle) of that node at once through a single CSS variable, so every editor in the
-  node scales identically and panel heights / node layout stay unchanged (no gaps between panels). The one exception is very
+  node scales identically and panel heights stay unchanged (no gaps between
+  panels) — panel heights never rescale with the slider; the node re-fits to its
+  content when the slider is released. The one exception is very
   large UI sizes: a panel's height never drops below its (scaled) toolbar/title/cards plus a small text area, so it grows
   only as much as needed to keep the text visible, and collapsed panels scale with the UI size too. Persisted
   per node in the node's properties, i.e. inside the workflow (so it travels with it and survives copy/paste);
@@ -162,6 +164,22 @@ commenting and uncommenting freely.
 
 ## Changelog
 
+- **Duplicate copies the font size too**: the ⧉ button now also copies the
+  origin panel's per-panel font size to the new panel (stored under the new
+  panel's own key).
+- **Bug fixes**: a wildcard choice that is entirely a `#` comment (e.g.
+  `{a|# note}`) is no longer picked — it used to send an empty prompt about
+  half the time, and an all-commented block `{# note}` now resolves to an
+  empty prompt; `Magik Text 7x Concat` text keeps `//` mid-line (URLs are no
+  longer truncated to `https:` at queue time) by using the same comment rules
+  as the panel node; pathological input (e.g. thousands of nested `{`) no
+  longer aborts the entire queue — the raw text is sent instead, with a
+  console warning; dragging a panel badge and releasing outside the window no
+  longer leaves the drag armed, so a later unrelated click can't create or
+  remove a link by accident; a Magik Text node keeps its saved height when the
+  workflow is reloaded instead of ratcheting taller on every load (the node
+  re-fits to its content when the UI-size slider is released, so saved heights
+  stay in sync with the scaled chrome).
 - **Bug fixes**: the panel title box no longer reverts a legitimate rename after panels are
   closed or duplicated (it compared against the title captured when the node was created);
   links that point past the last panel are dropped instead of concatenating an empty value;

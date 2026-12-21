@@ -503,6 +503,18 @@ function makeUiScaleController(node, getEditors) {
     const idx = Math.min(UI_SCALE_STEPS.length - 1, Math.max(0, Math.round(Number(i)) || 0));
     saveNodeUiScale(node, UI_SCALE_STEPS[idx]);
     for (const e of getEditors()) if (e) e.applyUiScale();
+    // applyUiScale changes widget heights (chrome×u + floor) but never resizes the
+    // node, so the saved size went stale against the scaled chrome and the reload
+    // render pass inflated the node (F29). Re-fit on release — the slider fires
+    // this only on user interaction, when the DOM is attached and computeSize is
+    // meaningful. Width stays grow-only like every other resize path in the pack.
+    try {
+      const cs = node.computeSize();
+      const cur = node.size ?? [0, 0];
+      node.setSize([Math.max(cur[0], cs[0]), cs[1]]);
+      node.setDirtyCanvas(true, true);
+      node.graph?.change?.();
+    } catch {}
   };
   const applyAll = () => {
     for (const e of getEditors()) {
@@ -890,11 +902,26 @@ class MagikTextEditor {
           hoverRoot = root;
           if (hoverRoot) hoverRoot.classList.add("magik-link-target");
         };
-        const up = (ev) => {
-          document.removeEventListener("pointermove", move);
-          document.removeEventListener("pointerup", up);
+        // Pointer capture + badge-local listeners (the resize-handle pattern):
+        // a pointerup released outside the window is still delivered to the
+        // capture target, so the drag can never stay armed and fire on a later
+        // unrelated pointerup (the phantom-link bug, F1).
+        // lostpointercapture doubles as pointercancel/interruption cleanup; the
+        // document capture-phase listener is the fallback for browsers without
+        // pointer capture. Actions happen only on a genuine pointerup — any
+        // other end path just cleans up.
+        let ended = false;
+        const end = (ev) => {
+          if (ended) return;
+          ended = true;
           badge.classList.remove("magik-drag-src");
+          badge.removeEventListener("pointermove", move);
+          badge.removeEventListener("pointerup", end);
+          badge.removeEventListener("lostpointercapture", end);
+          document.removeEventListener("pointerup", end, true);
           if (hoverRoot) hoverRoot.classList.remove("magik-link-target");
+          hoverRoot = null;
+          if (!ev || ev.type !== "pointerup") return;
           if (dragged) {
             const t = document.elementFromPoint(ev.clientX, ev.clientY);
             const root = t && t.closest ? t.closest(".magik-text-editor") : null;
@@ -904,8 +931,15 @@ class MagikTextEditor {
             api.removeLink(i, j);
           }
         };
-        document.addEventListener("pointermove", move);
-        document.addEventListener("pointerup", up);
+        badge.addEventListener("pointermove", move);
+        badge.addEventListener("pointerup", end);
+        badge.addEventListener("lostpointercapture", end);
+        document.addEventListener("pointerup", end, true);
+        try {
+          badge.setPointerCapture(e.pointerId);
+        } catch {
+          // capture unsupported — the document-level pointerup fallback still ends the drag
+        }
       });
       this.linkBox.appendChild(badge);
     }
@@ -1432,4 +1466,4 @@ function upgradeWidget(widget, name) {
   }
 }
 
-export { upgradeWidget, makeUiScaleController, uiScaleConfigured };
+export { upgradeWidget, makeUiScaleController, uiScaleConfigured, stripComments };

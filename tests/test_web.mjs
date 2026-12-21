@@ -96,4 +96,40 @@ check("line-start // comment stripped, newline kept", () => {
 });
 check("mid-line // is kept", () => assert.equal(processDynamicPrompt("see https://example.com"), "see https://example.com"));
 
+// B1: a choice the backend would comment out entirely is dropped from the choice set
+// (picking it used to send an empty prompt ~50% of the time).
+const sampleSet = (tpl, n) => {
+  const seen = new Set();
+  for (let k = 0; k < n; k++) seen.add(processDynamicPrompt(tpl));
+  return [...seen].sort();
+};
+check("all-commented choice dropped (B1)", () => {
+  for (let k = 0; k < 200; k++) assert.equal(processDynamicPrompt("{a|# note}"), "a");
+});
+check("leading all-commented choice dropped (B1)", () => {
+  for (let k = 0; k < 200; k++) assert.equal(processDynamicPrompt("{# note|x}"), "x");
+});
+check("all-commented block resolves to empty string", () => {
+  assert.equal(processDynamicPrompt("{# note}"), "");
+});
+check("option with an embedded comment line stays a valid choice", () => {
+  const seen = sampleSet("{a|\n# note\nb}", 200);
+  assert.ok(seen.includes("a"), JSON.stringify(seen));
+  const commented = seen.filter((s) => s !== "a");
+  assert.ok(commented.length <= 1, JSON.stringify(seen));
+  for (const s of commented) assert.ok(s.includes("b"), JSON.stringify(s));
+});
+check("mid-line # option kept verbatim (backend keeps it too)", () => {
+  const seen = sampleSet("{a|b# note}", 200);
+  assert.deepEqual(seen, ["a", "b# note"]);
+});
+check("multi-line option with comment line kept", () => {
+  const seen = sampleSet("{a|b\n# note\nc}", 200);
+  assert.deepEqual(seen, ["a", "b\n# note\nc"]);
+});
+check("genuine empty option kept for core parity", () => {
+  const seen = sampleSet("{a|}", 400);
+  assert.deepEqual(seen, ["", "a"]);
+});
+
 console.log(`\n${passed} tests passed`);
