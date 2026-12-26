@@ -65,10 +65,9 @@ class MagikTextSchemaTests(unittest.TestCase):
         self.assertEqual(mt._wildcard_names()[:2], ["wildcards", "wildcards2"])
         self.assertEqual(mt._collapse_names()[:2], ["collapse", "collapse2"])
 
-    def test_output_layout_matches_frontend(self):
-        # The schema declares the maximum (10 panel + 10 concat outputs) so every
-        # output link stays valid; at runtime the JS lays slots out compactly as
-        # panels 0..count-1 followed by concat k at index count + k.
+    def test_output_layout_matches_fixed_schema(self):
+        # The backend always returns ten panel slots followed by ten concat slots.
+        # The frontend's compact display layout is a separate API-link remap concern.
         self.assertEqual(len(self.out_ids), 2 * mt.PANEL_COUNT)
         self.assertEqual(self.out_ids[:2], ["text", "text2"])
         self.assertEqual(self.out_ids[mt.PANEL_COUNT : mt.PANEL_COUNT + 2], ["concat", "concat2"])
@@ -99,22 +98,22 @@ class MagikTextExecuteTests(unittest.TestCase):
         out = self.run_node(1, text="a", text2="hidden")
         self.assertEqual(out[1], "")
 
-    def test_concat_outputs_follow_the_panels(self):
-        # Compact layout: concat k sits at index count + k, not at PANEL_COUNT + k,
-        # so linking panels does not expose the unused panel outputs.
+    def test_concat_outputs_use_fixed_slots(self):
         out = self.run_node(2, links="[[0,1]]", text="a", text2="b", text3="hidden")
-        self.assertEqual(out[0], "a")
-        self.assertEqual(out[1], "b")
-        self.assertEqual(out[2], "a b")
-        self.assertEqual(out[3:], tuple([""] * (2 * mt.PANEL_COUNT - 3)))
+        self.assertEqual(out[:mt.PANEL_COUNT], ("a", "b") + ("",) * (mt.PANEL_COUNT - 2))
+        self.assertEqual(out[mt.PANEL_COUNT], "a b")
+        self.assertEqual(out[mt.PANEL_COUNT + 1:], ("",) * (mt.PANEL_COUNT - 1))
 
-    def test_concat_links_use_masked_values(self):
+    def test_concat_links_use_masked_values_and_filter_hidden_panels(self):
         out = self.run_node(2, links="[[1,0],[0,2]]", text="a", text2="b", text3="hidden")
-        self.assertEqual(out[0], "a")
-        self.assertEqual(out[1], "b")
-        self.assertEqual(out[2], "b a")
-        self.assertEqual(out[3], "a")  # panel 3 is beyond count -> empty, no stray space
-        self.assertEqual(out[4:], tuple([""] * (2 * mt.PANEL_COUNT - 4)))
+        self.assertEqual(out[:mt.PANEL_COUNT], ("a", "b") + ("",) * (mt.PANEL_COUNT - 2))
+        self.assertEqual(out[mt.PANEL_COUNT], "b a")
+        self.assertEqual(out[mt.PANEL_COUNT + 1:], ("",) * (mt.PANEL_COUNT - 1))
+
+    def test_multiple_concats_keep_fixed_positions(self):
+        out = self.run_node(3, links="[[1,0],[0,2]]", text="a", text2="b", text3="c")
+        self.assertEqual(out[mt.PANEL_COUNT:mt.PANEL_COUNT + 2], ("b a", "a c"))
+        self.assertEqual(out[mt.PANEL_COUNT + 2:], ("",) * (mt.PANEL_COUNT - 2))
 
     def test_no_links_means_only_count_outputs_are_nonempty(self):
         out = self.run_node(3, text="a", text2="b", text3="c", text4="hidden")

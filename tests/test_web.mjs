@@ -22,7 +22,7 @@ function extractTopLevelFunction(source, where, name, nextMarker) {
 }
 
 const code =
-  extractTopLevelFunction(editorSrc, "web/magik_text_editor.js", "stripComments", "\nfunction loadCards") +
+  extractTopLevelFunction(editorSrc, "web/magik_text_editor.js", "stripComments", "\nlet cardsMeta") +
   extractTopLevelFunction(panelsSrc, "web/magik_text_panels.js", "processDynamicPrompt", "\nfunction setPanelVisible") +
   "\nglobalThis.stripComments = stripComments;\nglobalThis.processDynamicPrompt = processDynamicPrompt;\n";
 
@@ -58,10 +58,26 @@ const parityInputs = [
   "",
   "see https://example.com/a",
   "/* lead */x\n# t\ny /* mid */ z",
+  "a/* note */# color\nb",
+  "/* note */# color\nb",
+  "a\n/* one\ntwo */# color\nb",
+  "a\r# note\rb",
 ];
 check("stripCommentsWithMap text matches stripComments", () => {
   for (const s of parityInputs) {
     assert.equal(stripCommentsWithMap(s).text, stripComments(s), JSON.stringify(s));
+  }
+});
+check("B14 comment boundaries preserve original line state", () => {
+  const cases = [
+    ["a/* note */# color\nb", "a# color\nb"],
+    ["/* note */# color\nb", "# color\nb"],
+    ["a\n/* one\ntwo */# color\nb", "a\n# color\nb"],
+    ["a\r# note\rb", "a\r\rb"],
+  ];
+  for (const [input, expected] of cases) {
+    assert.equal(stripComments(input), expected, JSON.stringify(input));
+    assert.equal(stripCommentsWithMap(input).text, expected, JSON.stringify(input));
   }
 });
 check("stripCommentsWithMap map points at kept characters", () => {
@@ -130,6 +146,38 @@ check("multi-line option with comment line kept", () => {
 check("genuine empty option kept for core parity", () => {
   const seen = sampleSet("{a|}", 400);
   assert.deepEqual(seen, ["", "a"]);
+});
+
+const withRandom = (value, fn) => {
+  const original = vm.runInContext("Math.random", sandbox);
+  sandbox.__originalRandom = original;
+  vm.runInContext(`Math.random = () => ${value}`, sandbox);
+  try {
+    fn();
+  } finally {
+    vm.runInContext("Math.random = __originalRandom", sandbox);
+    delete sandbox.__originalRandom;
+  }
+};
+
+check("nested comment-only choices are dropped recursively (B1)", () => {
+  withRandom(0.999999, () => {
+    for (const tpl of ["{a|{# note}}", "{a|{{# note}}}", "{a|// note}", "{a|/* note */}"]) {
+      assert.equal(processDynamicPrompt(tpl), "a", tpl);
+    }
+  });
+});
+check("a live nested branch keeps its outer option", () => {
+  const seen = sampleSet("{a|{b|# note}}", 200);
+  assert.deepEqual(seen, ["a", "b"]);
+});
+check("genuine empty nested options remain supported", () => {
+  const seen = sampleSet("{a|{b|}}", 400);
+  assert.deepEqual(seen, ["", "a", "b"]);
+});
+check("pathological choice nesting fails with a bounded error", () => {
+  const deep = "{a|".repeat(100) + "x" + "}".repeat(100);
+  assert.throws(() => processDynamicPrompt(deep), /nesting|work limit/);
 });
 
 console.log(`\n${passed} tests passed`);

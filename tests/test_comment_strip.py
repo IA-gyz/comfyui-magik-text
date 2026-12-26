@@ -32,6 +32,10 @@ class TestLineComments(unittest.TestCase):
     def test_crlf_line_comment(self):
         self.assertEqual(strip_comments("a\r\n# note\r\nb"), "a\r\n\r\nb")
 
+    def test_lone_cr_line_comment(self):
+        self.assertEqual(strip_comments("a\r# note\rb"), "a\r\rb")
+        self.assertEqual(strip_comments("a\r# note"), "a\r")
+
     def test_tab_indented_comment(self):
         self.assertEqual(strip_comments("\t# note\nx"), "\t\nx")
 
@@ -70,6 +74,15 @@ class TestBlockComments(unittest.TestCase):
 
     def test_adjacent_block_comments(self):
         self.assertEqual(strip_comments("a/*1*//*2*/b"), "ab")
+
+    def test_hash_after_inline_block_comment_is_literal(self):
+        self.assertEqual(strip_comments("a/* note */# color\nb"), "a# color\nb")
+
+    def test_hash_after_leading_block_comment_is_literal(self):
+        self.assertEqual(strip_comments("/* note */# color\nb"), "# color\nb")
+
+    def test_hash_after_multiline_block_comment_uses_original_line(self):
+        self.assertEqual(strip_comments("a\n/* one\ntwo */# color\nb"), "a\n# color\nb")
 
 
 class TestPassthrough(unittest.TestCase):

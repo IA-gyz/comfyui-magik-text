@@ -66,14 +66,14 @@ def _collapse_names():
 
 
 class MagikText(io.ComfyNode):
-    """Multiline text with a dynamic number of panels/outputs.
+    """Multiline text with dynamic panels and fixed V3 output slots.
 
-    The frontend shows ``count`` panels, each a text widget with its own output,
-    followed by one concat output per link. The schema declares the maximum
-    (PANEL_COUNT) so every widget value and output link stays valid; the runtime
-    return value uses the compact layout (panels ``0..count-1``, then concat ``k``
-    at index ``count + k``, padded to ``2 * PANEL_COUNT``), matching those slots.
-    Panels beyond ``count`` output an empty string.
+    The frontend shows ``count`` panels in its compact display layout. The
+    backend schema and runtime return value instead always use the declared fixed
+    layout: ``PANEL_COUNT`` panel outputs followed by ``PANEL_COUNT`` concat
+    outputs. Panels beyond ``count`` output an empty string. Invalid or
+    out-of-range links are omitted; valid concat values occupy the first concat
+    slots and unused concat slots are empty.
     """
 
     @classmethod

@@ -52,6 +52,25 @@ class TestParseLinks(unittest.TestCase):
     def test_valid_pair(self):
         self.assertEqual(parse_links("[[2, 0]]", 10), [(2, 0)])
 
+    def test_integral_floats_are_accepted(self):
+        self.assertEqual(parse_links("[[0.0, 1.0], [2, 3.0]]", 10), [(0, 1), (2, 3)])
+
+    def test_already_decoded_pairs_are_accepted(self):
+        self.assertEqual(parse_links([[0.0, 1.0], [2, 3.0]], 10), [(0, 1), (2, 3)])
+        self.assertEqual(parse_links(((0.0, 1.0),), 10), [(0, 1)])
+
+    def test_coercive_and_non_finite_values_are_rejected(self):
+        raw = (
+            '[[true, 1], [false, 1], ["0", 1], [null, 1], '
+            '[0, 1.5], [0, NaN], [0, Infinity], [0, -Infinity], [0, 1e999], '
+            '[0.0, 1.0]]'
+        )
+        self.assertEqual(parse_links(raw, 10), [(0, 1)])
+
+    def test_active_count_is_applied_before_cap(self):
+        raw = str([[0, 9], [0, 1], [1, 2]])
+        self.assertEqual(parse_links(raw, 1, active_count=2), [(0, 1)])
+
     def test_empty_and_invalid(self):
         self.assertEqual(parse_links("", 10), [])
         self.assertEqual(parse_links(None, 10), [])
@@ -98,23 +117,38 @@ class TestConcatValues(unittest.TestCase):
 
 
 class TestNodeOutputs(unittest.TestCase):
-    def test_concat_follows_the_panels(self):
-        # Compact layout: concat k sits at index count + k (matching the frontend
-        # slots), not at max_panels + k.
-        self.assertEqual(node_outputs(2, "[[0, 1]]", ["a", "b", "c"], 10), ["a", "b", "a b"] + [""] * 17)
+    def test_fixed_panels_then_concats(self):
+        self.assertEqual(
+            node_outputs(2, "[[0, 1]]", ["a", "b", "c"], 10),
+            ["a", "b"] + [""] * 8 + ["a b"] + [""] * 9,
+        )
 
     def test_no_links(self):
-        self.assertEqual(node_outputs(3, "[]", ["a", "b", "c"], 10), ["a", "b", "c"] + [""] * 17)
+        self.assertEqual(
+            node_outputs(3, "[]", ["a", "b", "c"], 10),
+            ["a", "b", "c"] + [""] * 7 + [""] * 10,
+        )
 
-    def test_links_use_masked_values(self):
-        out = node_outputs(2, "[[1, 0], [0, 2]]", ["a", "b", "hidden"], 10)
-        self.assertEqual(out[:4], ["a", "b", "b a", "a"])
-        self.assertEqual(out[4:], [""] * 16)
+    def test_hidden_panels_and_out_of_range_links_are_empty_or_omitted(self):
+        out = node_outputs(2, "[[0, 1], [0, 2], [1, 2]]", ["a", "b", "hidden"], 10)
+        self.assertEqual(out[:10], ["a", "b"] + [""] * 8)
+        self.assertEqual(out[10:], ["a b"] + [""] * 9)
+
+    def test_multiple_concats_use_fixed_slots(self):
+        out = node_outputs(3, "[[1, 0], [0, 2]]", ["a", "b", "c"], 10)
+        self.assertEqual(out[:10], ["a", "b", "c"] + [""] * 7)
+        self.assertEqual(out[10:12], ["b a", "a c"])
+        self.assertEqual(out[12:], [""] * 8)
+
+    def test_invalid_links_do_not_consume_concat_slots(self):
+        out = node_outputs(3, "[[0, 3], [0, 1.5], [0, 1], [1, 2]]", ["a", "b", "c"], 10)
+        self.assertEqual(out[10:], ["a b", "b c"] + [""] * 8)
 
     def test_always_double_max_length(self):
         self.assertEqual(len(node_outputs(1, "[]", ["a"], 10)), 20)
         self.assertEqual(len(node_outputs(10, "[[0, 1]]", list("abcdefghij"), 10)), 20)
         self.assertEqual(node_outputs(1, "[]", ["a"], 10), ["a"] + [""] * 19)
+        self.assertEqual(node_outputs(10, "[[0, 1]]", list("abcdefghij"), 10)[10], "a b")
 
 
 if __name__ == "__main__":

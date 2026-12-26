@@ -23,13 +23,20 @@ export function stripCommentsWithMap(text) {
     }
     if (c === "/" && i + 1 < n && src[i + 1] === "*") {
       const end = src.indexOf("*/", i + 2);
-      i = end === -1 ? n : end + 2;
+      const stop = end === -1 ? n : end + 2;
+      // Preserve the original line state while removing a block comment.
+      for (let k = i; k < stop; k++) {
+        const commented = src[k];
+        if (commented === "\n" || commented === "\r") lineStart = true;
+        else if (commented !== " " && commented !== "\t") lineStart = false;
+      }
+      i = stop;
       continue;
     }
     out.push(c);
     map.push(i);
-    if (c === "\n") lineStart = true;
-    else if (c !== " " && c !== "\t" && c !== "\r") lineStart = false;
+    if (c === "\n" || c === "\r") lineStart = true;
+    else if (c !== " " && c !== "\t") lineStart = false;
     i++;
   }
   return { text: out.join(""), map };

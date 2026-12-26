@@ -9,8 +9,9 @@
 import { sortPrompt } from "./prompt_sort.js";
 import { DEFAULT_LEXICON } from "./prompt_sort_lexicon.js";
 import {
-  SECTIONS, compileWithUser, mergeLexicon, loadUserLayer, saveUserLayer, addTerm, removeTerm, restoreTerm, exportUserLayer,
+  SECTIONS, compileWithUser, mergeLexicon, loadUserLayerState, saveUserLayerResult, addTerm, removeTerm, restoreTerm, exportUserLayer,
   importUserLayer, emptyUserLayer, lexiconView, setEntryEnabled, addEntry, removeEntry, termsMatching,
+  LEXICON_KEY, LEXICON_REVISION_KEY, LEXICON_EVENT,
 } from "./prompt_lexicon.js";
 import { stripCommentsWithMap, originalRange } from "./prompt_comments.js";
 import { ANATOMY_CSS } from "./prompt_anatomy_css.js";
@@ -113,7 +114,14 @@ export function createAnatomyWidget(opts = {}) {
   };
 
   // ------------------------------------------------------------ state
-  let layer = loadUserLayer(storage);
+  const initialLayerState = loadUserLayerState(storage);
+  let layer = initialLayerState.layer;
+  let lastGoodLayer = initialLayerState.valid ? initialLayerState.layer : emptyUserLayer();
+  let layerState = initialLayerState;
+  let storageNotice = initialLayerState.error || "";
+  let storageProblems = [...initialLayerState.problems];
+  let storageConflict = false;
+  let applyingLayer = false;
   let lex = compileWithUser(DEFAULT_LEXICON, layer);
   let raw = null;
   let lastTitle = null;
@@ -124,20 +132,146 @@ export function createAnatomyWidget(opts = {}) {
   let fix = null; // { idx, picked: Set, term, target }
   let status = "";
   const lexUi = { filter: "", open: new Set(), io: null, ioText: "", ioMsg: "", draft: { section: "persona", label: "", weight: "medium", scope: "piece", terms: "" }, resetArmed: false, formOpen: false };
-  const ui = (() => {
-    try {
-      const v = JSON.parse((storage && storage.getItem(UI_KEY)) || "{}");
-      return v && typeof v === "object" && !Array.isArray(v) ? v : {};
-    } catch {
-      return {};
+  function readUiSnapshot() {
+    const state = { value: {}, raw: null, valid: false, readError: false, error: "" };
+    if (!storage) {
+      state.error = "Browser storage is unavailable; Anatomy layout cannot be saved.";
+      state.readError = true;
+      return state;
     }
-  })();
-  const saveUi = () => {
     try {
-      if (storage) storage.setItem(UI_KEY, JSON.stringify(ui));
-    } catch {
-      /* storage unavailable: the widget keeps working for this session */
+      state.raw = storage.getItem(UI_KEY) ?? null;
+    } catch (e) {
+      state.error = `Could not read Anatomy layout: ${e?.message || String(e)}`;
+      state.readError = true;
+      return state;
     }
+    if (state.raw === null) {
+      state.valid = true;
+      return state;
+    }
+    try {
+      const value = JSON.parse(state.raw);
+      if (!value || typeof value !== "object" || Array.isArray(value)) throw new Error("layout must be an object");
+      state.value = value;
+      state.valid = true;
+    } catch (e) {
+      state.error = `Anatomy layout data is corrupt: ${e?.message || String(e)}`;
+    }
+    return state;
+  }
+
+  const initialUiState = readUiSnapshot();
+  const ui = initialUiState.value;
+  let uiRaw = initialUiState.raw;
+  let uiValid = initialUiState.valid;
+  let uiReadError = initialUiState.readError;
+  let uiNotice = initialUiState.error || "";
+  let uiConflict = false;
+  let lastGoodUi = { ...ui };
+  const replaceUi = (value) => {
+    for (const key of Object.keys(ui)) delete ui[key];
+    Object.assign(ui, value || {});
+  };
+
+  function reloadUiFromStorage(reason = "storage") {
+    let raw;
+    try {
+      raw = storage ? storage.getItem(UI_KEY) ?? null : null;
+    } catch (e) {
+      uiReadError = true;
+      uiValid = false;
+      uiNotice = `Could not read Anatomy layout: ${e?.message || String(e)}`;
+      replaceUi(lastGoodUi);
+      if (root.isConnected) render();
+      return false;
+    }
+    uiRaw = raw;
+    uiReadError = false;
+    if (raw === null) {
+      replaceUi({});
+      lastGoodUi = {};
+      uiValid = true;
+      uiNotice = reason === "conflict" ? "Anatomy layout changed in another tab; reloaded the newer saved layout." : "";
+      uiConflict = reason === "conflict";
+    } else {
+      try {
+        const value = JSON.parse(raw);
+        if (!value || typeof value !== "object" || Array.isArray(value)) throw new Error("layout must be an object");
+        replaceUi(value);
+        lastGoodUi = { ...value };
+        uiValid = true;
+        uiNotice = reason === "conflict" ? "Anatomy layout changed in another tab; reloaded the newer saved layout." : reason === "write-error" ? "The layout write outcome was uncertain; reloaded the stored layout." : "";
+        uiConflict = reason === "conflict";
+      } catch (e) {
+        // Keep the last good in-memory layout and the corrupt raw value intact.
+        replaceUi(lastGoodUi);
+        uiValid = false;
+        uiNotice = `Anatomy layout data is corrupt: ${e?.message || String(e)}`;
+        uiConflict = reason === "conflict";
+      }
+    }
+    if (root.isConnected) render();
+    return uiValid;
+  }
+
+  const saveUi = (options = {}) => {
+    const candidate = { ...ui };
+    let currentRaw;
+    try {
+      currentRaw = storage ? storage.getItem(UI_KEY) ?? null : null;
+    } catch (e) {
+      replaceUi(lastGoodUi);
+      uiReadError = true;
+      uiValid = false;
+      uiNotice = `Could not save Anatomy layout: ${e?.message || String(e)}`;
+      if (root.isConnected) render();
+      return false;
+    }
+    if (!storage || uiReadError) {
+      replaceUi(lastGoodUi);
+      uiNotice = "Browser storage is unavailable; Anatomy layout cannot be saved.";
+      if (root.isConnected) render();
+      return false;
+    }
+    // The exact raw JSON is the geometry revision. This check is not atomic
+    // with setItem(), so a competing tab can still win the residual race; the
+    // next storage event must reload/report it instead of destroying that version.
+    if (currentRaw !== uiRaw) {
+      reloadUiFromStorage("conflict");
+      uiNotice = "Anatomy layout changed in another tab; the stale layout was not written.";
+      uiConflict = true;
+      if (root.isConnected) render();
+      return false;
+    }
+    if (!uiValid && !options.force) {
+      replaceUi(lastGoodUi);
+      uiNotice = uiNotice || "Anatomy layout data must be reset explicitly before saving.";
+      if (root.isConnected) render();
+      return false;
+    }
+    let raw;
+    try {
+      raw = JSON.stringify(candidate);
+      storage.setItem(UI_KEY, raw);
+    } catch (e) {
+      let latestRaw = null;
+      try {
+        latestRaw = storage.getItem(UI_KEY) ?? null;
+      } catch {}
+      if (latestRaw !== uiRaw) reloadUiFromStorage("write-error");
+      else replaceUi(lastGoodUi);
+      uiNotice = `Could not save Anatomy layout: ${e?.message || String(e)}`;
+      if (root.isConnected) render();
+      return false;
+    }
+    uiRaw = raw;
+    uiValid = true;
+    uiReadError = false;
+    uiNotice = "";
+    uiConflict = false;
+    lastGoodUi = candidate;
+    return true;
   };
   const titleText = () => String(typeof target.title === "function" ? target.title() : target.title);
   const compile = () => (lex = compileWithUser(DEFAULT_LEXICON, layer));
@@ -156,7 +290,13 @@ export function createAnatomyWidget(opts = {}) {
   const tabs = h("div", "magik-ana-tabs");
   const tabSorted = button("Sorted", "Prompt sorted into sections", () => setTab("sorted"));
   const tabLex = button("Lexicon", "Words and phrases the sorter knows", () => setTab("lexicon"));
-  tabs.append(tabSorted, tabLex);
+  const resetLayoutBtn = button("Reset layout", "Explicitly reset saved Anatomy geometry", () => {
+    replaceUi({});
+    saveUi({ force: true });
+    render();
+  });
+  resetLayoutBtn.hidden = true;
+  tabs.append(tabSorted, tabLex, resetLayoutBtn);
   const sub = h("div", "magik-ana-sub");
   const body = h("div", "magik-ana-body");
   root.append(head, tabs, sub, body);
@@ -284,11 +424,94 @@ export function createAnatomyWidget(opts = {}) {
     render();
   }
 
-  function apply(message) {
-    saveUserLayer(storage, layer);
+  const sameLayerSnapshot = (a, b) => !!a && !!b && a.raw === b.raw && a.revision === b.revision;
+
+  function dispatchLexiconSuccess(revision) {
+    try {
+      const EventCtor = win.CustomEvent || (typeof CustomEvent !== "undefined" ? CustomEvent : null);
+      if (EventCtor && typeof win.dispatchEvent === "function") {
+        win.dispatchEvent(new EventCtor(LEXICON_EVENT, { detail: { revision } }));
+      }
+    } catch {
+      // A missing event implementation must not undo a successful write.
+    }
+  }
+
+  function reloadLayerFromStorage(reason = "storage", knownState = null) {
+    const next = knownState || loadUserLayerState(storage);
+    const changed = !sameLayerSnapshot(next, layerState) || next.error !== layerState?.error || next.valid !== layerState?.valid;
+    layerState = next;
+    storageProblems = [...next.problems];
+    if (next.valid) {
+      layer = next.layer;
+      lastGoodLayer = next.layer;
+      if (reason === "conflict") {
+        storageConflict = true;
+        storageNotice = "Lexicon changed in another tab; reloaded the newer saved version. The stale change was not written.";
+      } else if (reason === "write-error") {
+        storageConflict = false;
+        storageNotice = "The lexicon write outcome was uncertain; reloaded the stored version. No success was reported.";
+      } else {
+        storageConflict = false;
+        storageNotice = "";
+        if (changed) status = "Lexicon reloaded from another tab";
+      }
+    } else {
+      // Never replace the last good in-memory layer with an empty fallback when
+      // another tab has left corrupt or unreadable raw data behind.
+      layer = lastGoodLayer;
+      storageConflict = reason === "conflict";
+      storageNotice = `${reason === "conflict" ? "Lexicon conflict; " : ""}${next.error || "Lexicon data could not be loaded safely."}`;
+    }
     compile();
-    status = message || "";
     refresh(true);
+    return changed;
+  }
+
+  function apply(message, options = {}) {
+    const candidate = layer;
+    applyingLayer = true;
+    let result;
+    try {
+      result = saveUserLayerResult(storage, candidate, layerState, { force: !!options.force });
+    } catch (e) {
+      result = { ok: false, error: `Could not save the lexicon: ${e?.message || String(e)}` };
+    } finally {
+      applyingLayer = false;
+    }
+    if (!result.ok) {
+      layer = lastGoodLayer;
+      const messageText = result.error || "Could not save lexicon changes.";
+      const current = result.currentState;
+      const changed = current && !sameLayerSnapshot(current, layerState);
+      if (result.conflict || changed) {
+        reloadLayerFromStorage(result.conflict ? "conflict" : "write-error", current);
+        storageNotice = `${messageText} The stored lexicon was reloaded; the stale or uncertain change was not reported as saved.`;
+        storageConflict = true;
+      } else {
+        if (current) {
+          layerState = current;
+          storageProblems = [...current.problems];
+        }
+        storageNotice = messageText;
+        storageConflict = false;
+      }
+      status = `Save failed — ${messageText}`;
+      compile();
+      refresh(true);
+      return false;
+    }
+    layer = candidate;
+    lastGoodLayer = candidate;
+    layerState = result.state;
+    storageNotice = "";
+    storageProblems = [];
+    storageConflict = false;
+    status = message || "Lexicon changes saved";
+    compile();
+    refresh(true);
+    dispatchLexiconSuccess(result.revision);
+    return true;
   }
 
   // ------------------------------------------------------------ rendering: frame
@@ -301,6 +524,9 @@ export function createAnatomyWidget(opts = {}) {
     tabLex.classList.toggle("on", tab === "lexicon");
     body.replaceChildren();
     sub.replaceChildren();
+    if (storageNotice) body.appendChild(h("div", "magik-ana-error", storageNotice));
+    if (uiNotice) body.appendChild(h("div", "magik-ana-error", uiNotice));
+    resetLayoutBtn.hidden = uiValid && !uiNotice;
     if (tab === "sorted") renderSorted();
     else renderLexicon();
   }
@@ -555,8 +781,17 @@ export function createAnatomyWidget(opts = {}) {
       filter,
       button("Export", "Show your changes as JSON", () => {
         lexUi.io = "export";
-        lexUi.ioText = exportUserLayer(layer);
-        lexUi.ioMsg = "Copy this JSON to back it up or share it.";
+        if (layerState.valid && !storageProblems.length) {
+          lexUi.ioText = exportUserLayer(layer);
+          lexUi.ioMsg = "Copy this JSON to back it up or share it.";
+        } else if (typeof layerState.raw === "string") {
+          // Never advertise a sanitized subset as a backup of corrupt raw data.
+          lexUi.ioText = layerState.raw;
+          lexUi.ioMsg = "Raw stored value (may be corrupt); copy for backup only. Repair it before importing.";
+        } else {
+          lexUi.ioText = "";
+          lexUi.ioMsg = `Export blocked: ${storageNotice || "the stored lexicon is unavailable"}. No lossy backup was generated.`;
+        }
         render();
       }),
       button("Import", "Paste exported JSON to load it", () => {
@@ -573,7 +808,7 @@ export function createAnatomyWidget(opts = {}) {
         }
         lexUi.resetArmed = false;
         layer = emptyUserLayer();
-        apply("Your lexicon changes were reset");
+        apply("Your lexicon changes were reset", { force: true });
       }, lexUi.resetArmed ? "on" : ""),
     );
     body.appendChild(bar);
@@ -589,13 +824,22 @@ export function createAnatomyWidget(opts = {}) {
       if (lexUi.io === "import") {
         row.appendChild(button("Apply", "Replace your changes with this JSON", () => {
           const r = importUserLayer(lexUi.ioText);
-          if (!r.ok && !Object.keys(r.layer.add).length && !r.layer.entries.length && !r.layer.disable.length && r.problems.some((p) => p.startsWith("invalid JSON"))) {
-            lexUi.ioMsg = r.problems.join("; ");
-            return render();
+          if (!r.ok) {
+            // Invalid JSON or a lossy sanitize is never an automatic overwrite.
+            lexUi.ioMsg = `Import not applied: ${r.problems.join("; ")}`;
+            render();
+            return;
           }
           layer = r.layer;
-          lexUi.io = null;
-          apply(r.problems.length ? `Imported with ${r.problems.length} skipped: ${r.problems.join("; ")}` : "Imported");
+          const ok = apply("Imported", { force: true });
+          if (ok) {
+            lexUi.io = null;
+            lexUi.ioMsg = "";
+          } else {
+            // Keep the import text available for an explicit retry after reload.
+            lexUi.ioMsg = `Import was not saved: ${storageNotice || status}`;
+          }
+          render();
         }));
       } else {
         row.appendChild(button("Copy", "Copy the JSON", () => doCopy(lexUi.ioText, "Copied JSON")));
@@ -760,10 +1004,13 @@ export function createAnatomyWidget(opts = {}) {
         return;
       }
       layer = r.layer;
-      lexUi.draft = { section: d.section, label: "", weight: "medium", scope: "piece", terms: "" };
-      lexUi.open.add(r.id);
-      lexUi.formOpen = false;
-      apply(`Created ${d.label.trim()}`);
+      const saved = apply(`Created ${d.label.trim()}`);
+      if (saved) {
+        lexUi.draft = { section: d.section, label: "", weight: "medium", scope: "piece", terms: "" };
+        lexUi.open.add(r.id);
+        lexUi.formOpen = false;
+        render();
+      }
     });
     const row = h("div", "magik-ana-row");
     row.append(sec, weight, scope);
@@ -784,14 +1031,53 @@ export function createAnatomyWidget(opts = {}) {
   }
 
   // ------------------------------------------------------------ public api
+  const onStorage = (event) => {
+    if (applyingLayer) return;
+    if (event.key === LEXICON_KEY || event.key === LEXICON_REVISION_KEY || event.key === null) {
+      reloadLayerFromStorage("storage");
+    }
+    if (event.key === UI_KEY || event.key === null) reloadUiFromStorage("storage");
+  };
+  let storageListening = false;
+  const startStorageListening = () => {
+    if (storageListening) return;
+    win.addEventListener("storage", onStorage);
+    storageListening = true;
+  };
+  const stopStorageListening = () => {
+    if (!storageListening) return;
+    win.removeEventListener("storage", onStorage);
+    storageListening = false;
+  };
   let timer = null;
   const api = {
     root,
     refresh,
+    reload: () => reloadLayerFromStorage("storage"),
     setTab,
     select,
     layer: () => layer,
-    state: () => ({ tab: ui.tab === "lexicon" ? "lexicon" : "sorted", selected, result, flat, status, errors: lex.errors }),
+    state: () => ({
+      tab: ui.tab === "lexicon" ? "lexicon" : "sorted",
+      selected,
+      result,
+      flat,
+      status,
+      errors: lex.errors,
+      storageError: storageNotice,
+      storageProblems: [...storageProblems],
+      storageConflict,
+      uiStorageError: uiNotice,
+      uiStorage: { error: uiNotice, valid: uiValid, conflict: uiConflict },
+      storage: {
+        error: storageNotice,
+        problems: [...storageProblems],
+        conflict: storageConflict,
+        locked: !!layerState?.locked,
+        valid: !!layerState?.valid,
+        revision: layerState?.revision || null,
+      },
+    }),
     retarget(next) {
       target = {
         getSource: next.getSource || target.getSource,
@@ -804,6 +1090,7 @@ export function createAnatomyWidget(opts = {}) {
       refresh(true);
     },
     close() {
+      stopStorageListening();
       if (timer !== null) clearTimer(timer);
       timer = null;
       win.removeEventListener("resize", fit);
@@ -812,6 +1099,7 @@ export function createAnatomyWidget(opts = {}) {
       if (api.onClose) api.onClose();
     },
     open(parent = doc.body) {
+      startStorageListening();
       parent.appendChild(root);
       win.addEventListener("resize", fit);
       place();

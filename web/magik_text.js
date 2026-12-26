@@ -4,6 +4,10 @@
 import { app } from "../../scripts/app.js";
 import { panelsControls, processDynamicPrompt, setupPanelsNode } from "./magik_text_panels.js";
 import { makeUiScaleController, uiScaleConfigured, upgradeWidget } from "./magik_text_editor.js";
+import {
+  installMagikTextPromptRemap,
+  installTextWidgetSerializer,
+} from "./magik_text_prompt.js";
 
 const TEXT_FIELDS = {
   "Magik.Text7Concat": ["text1", "text2", "text3", "text4", "text5", "text6", "text7"],
@@ -11,11 +15,47 @@ const TEXT_FIELDS = {
 
 const PANELS_NODE = "Magik.Text";
 
+function warnRawPrompt(error, context = {}) {
+  context ??= {};
+  const name = context.widgetName ?? "text";
+  const where = context.nodeId == null ? "" : ` (node ${context.nodeId})`;
+  const message = context.expansionFailed
+    ? `[magik-text] Dynamic prompt expansion failed for ${name}${where}; raw text was queued.`
+    : `[magik-text] Editor value unavailable for ${name}${where}; the raw widget value was used.`;
+  try {
+    console.warn(message, error);
+  } catch {}
+  try {
+    const toast = app.extensionManager?.toast?.add;
+    if (typeof toast === "function") {
+      toast.call(app.extensionManager.toast, {
+        severity: "warn",
+        summary: "Magik Text prompt was not expanded",
+        detail: context.expansionFailed
+          ? "Dynamic prompt expansion failed; raw text was queued."
+          : "The editor value was unavailable; the raw widget value was used.",
+        life: 8000,
+      });
+      return;
+    }
+  } catch (toastError) {
+    try {
+      console.warn("[magik-text] could not show prompt warning toast", toastError);
+    } catch {}
+  }
+  // The toast API is preferred; alert is a visible last-resort fallback when
+  // a frontend build does not expose it. Never let warning UI abort the queue.
+  try {
+    if (typeof globalThis.alert === "function") globalThis.alert(message);
+  } catch {}
+}
+
 app.registerExtension({
   name: "magik.text.editor",
   async beforeRegisterNodeDef(nodeType, nodeData) {
-    const isPanels = nodeData.name === PANELS_NODE;
-    if (!isPanels && !TEXT_FIELDS[nodeData.name]) return;
+    installMagikTextPromptRemap(app);
+    const isPanels = nodeData?.name === PANELS_NODE;
+    if (!isPanels && !TEXT_FIELDS[nodeData?.name]) return;
     const onNodeCreated = nodeType.prototype.onNodeCreated;
     nodeType.prototype.onNodeCreated = function (...args) {
       if (onNodeCreated) onNodeCreated.apply(this, args);
@@ -24,14 +64,12 @@ app.registerExtension({
     const onConfigure = nodeType.prototype.onConfigure;
     nodeType.prototype.onConfigure = function (...args) {
       if (onConfigure) onConfigure.apply(this, args);
-      if (isPanels) {
-        const controls = panelsControls.get(this);
-        if (controls) {
-          try {
-            controls.sync({ preserveSize: true });
-          } catch (err) {
-            console.error("[magik-text] panel sync after load failed", err);
-          }
+      const controls = isPanels ? panelsControls.get(this) : null;
+      if (controls) {
+        try {
+          controls.sync({ preserveSize: true });
+        } catch (err) {
+          console.error("[magik-text] panel sync after load failed", err);
         }
       }
       // re-apply the per-node UI scale now that saved properties are loaded
@@ -41,6 +79,13 @@ app.registerExtension({
           applyScale();
         } catch (err) {
           console.error("[magik-text] ui scale apply after load failed", err);
+        }
+      }
+      if (controls) {
+        try {
+          controls.refitAfterLoad?.();
+        } catch (err) {
+          console.error("[magik-text] panel refit after load failed", err);
         }
       }
     };
@@ -74,29 +119,22 @@ app.registerExtension({
     if (!fields || !node.widgets) return;
     const textEditors = [];
     for (const name of fields) {
-      const widget = node.widgets.find((w) => w.name === name && w.element);
-      if (widget) {
-        const editor = upgradeWidget(widget, name);
-        if (editor) {
-          textEditors.push(editor);
-          // The schema's dynamic_prompts=True makes the core Comfy.DynamicPrompts
-          // extension wrap these widgets with its `//`-anywhere comment stripper,
-          // which truncates URLs ("https://host" → "https:") at every queue (F3).
-          // Replace it with the pack's line-start-`//`-safe implementation — the
-          // same swap setupPanelsNode does for Magik.Text panels — and contain
-          // pathological input instead of letting a throw abort the whole queue.
-          widget.dynamicPrompts = false;
-          widget.serializeValue = () => {
-            const v = editor.getValue();
-            try {
-              return processDynamicPrompt(v);
-            } catch (err) {
-              console.warn("[magik-text] dynamic prompt expansion failed; sending raw text", err);
-              return v;
-            }
-          };
-        }
+      const widget = node.widgets.find((w) => w?.name === name);
+      if (!widget) continue;
+      let editor = null;
+      try {
+        editor = upgradeWidget(widget, name);
+      } catch (err) {
+        console.warn("[magik-text] could not upgrade widget", name, err);
       }
+      if (editor) textEditors.push(editor);
+      // Install even after a failed upgrade or when widget.element is absent.
+      // The pure helper falls back to widget.value and contains expansion errors.
+      installTextWidgetSerializer(widget, editor, processDynamicPrompt, {
+        name,
+        nodeId: node.id,
+        onWarning: warnRawPrompt,
+      });
     }
     if (textEditors.length) makeUiScaleController(node, () => textEditors);
   },

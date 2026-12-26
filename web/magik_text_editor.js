@@ -24,12 +24,15 @@ const FIT_TEXT_HINT =
   "Fit Text: adjust this panel's font size so the text fits the panel height without scrolling";
 const INDENT = "  ";
 const CARDS_KEY = "magik-text.cards.v1";
+const CARDS_REVISION_KEY = `${CARDS_KEY}.revision`;
 const CARDS_EVENT = "magik-text-cards-changed";
+const CARDS_RELOAD_EVENT = "magik-text-cards-reloaded";
+const CARDS_ERROR_EVENT = "magik-text-cards-error";
 const UI_SCALE_KEY = "magik-text.ui-scale.v1"; // legacy global key, imported once per node
 const UI_SCALE_PROP = "magik-ui-scale"; // per-node property, travels with the workflow
 const UI_SCALE_STEPS = [0.75, 0.85, 1, 1.15, 1.3, 1.5, 1.75, 2, 3, 4, 5, 6, 7, 8, 9, 10];
 
-const TOKEN_RE = /(\/\*[\s\S]*?(?:\*\/|$))|((?:^|\n)[ \t\r]*)(#[^\n]*)|(\([^()\n]*:-?\d+(?:\.\d+)?\))|(\[[^\]\n]*(?:\||:\d)[^\]\n]*\])|(<[^<>\n]+>)/g;
+const TOKEN_RE = /(\/\*[\s\S]*?(?:\*\/|$))|((?:^|[\n\r])[ \t]*)(#[^\n\r]*)|(\([^()\n]*:-?\d+(?:\.\d+)?\))|(\[[^\]\n]*(?:\||:\d)[^\]\n]*\])|(<[^<>\n]+>)/g;
 
 const CSS = `
 .magik-text-editor {
@@ -120,6 +123,14 @@ const CSS = `
   overflow-y: hidden;
   border-bottom: 1px solid var(--border-color, #333);
   background: var(--comfy-menu-bg, #262626);
+}
+.magik-storage-error {
+  flex: 0 0 auto;
+  padding: calc(3px * var(--u)) calc(6px * var(--u));
+  color: var(--error-text, #f66);
+  background: var(--comfy-input-bg, #202020);
+  font: calc(11px * var(--u))/1.4 monospace;
+  white-space: pre-wrap;
 }
 .magik-card {
   flex: 0 0 auto;
@@ -432,36 +443,247 @@ function stripComments(text) {
     }
     if (c === "/" && i + 1 < n && text[i + 1] === "*") {
       const end = text.indexOf("*/", i + 2);
-      i = end === -1 ? n : end + 2;
+      const stop = end === -1 ? n : end + 2;
+      // Comment delimiters and terminators still determine the original line
+      // state. In particular, a block comment before # makes that # mid-line.
+      for (let k = i; k < stop; k++) {
+        const commented = text[k];
+        if (commented === "\n" || commented === "\r") lineStart = true;
+        else if (commented !== " " && commented !== "\t") lineStart = false;
+      }
+      i = stop;
       continue;
     }
     out += c;
-    if (c === "\n") lineStart = true;
-    else if (c !== " " && c !== "\t" && c !== "\r") lineStart = false;
+    if (c === "\n" || c === "\r") lineStart = true;
+    else if (c !== " " && c !== "\t") lineStart = false;
     i++;
   }
   return out;
 }
 
-function loadCards() {
+let cardsMeta = null;
+
+function cardsStorage() {
   try {
-    const parsed = JSON.parse(localStorage.getItem(CARDS_KEY) || "[]");
-    if (!Array.isArray(parsed)) return [];
-    return parsed.filter((c) => c && typeof c.name === "string" && typeof c.text === "string");
+    return typeof localStorage === "undefined" ? null : localStorage;
   } catch {
-    return [];
+    return null;
   }
 }
 
-let cards = loadCards();
+function loadCards() {
+  cardsMeta = readCardsSnapshot(cardsStorage());
+  return cardsMeta.cards;
+}
 
-function saveCards() {
+let cards = loadCards();
+let cardsNotice = cardsMeta.error || "";
+
+function dispatchCardsEvent(type, detail = {}) {
+  if (typeof window === "undefined" || typeof window.dispatchEvent !== "function") return;
   try {
-    localStorage.setItem(CARDS_KEY, JSON.stringify(cards));
+    const EventCtor = window.CustomEvent || (typeof CustomEvent !== "undefined" ? CustomEvent : null);
+    if (EventCtor) window.dispatchEvent(new EventCtor(type, { detail }));
   } catch {
-    // storage unavailable (private mode etc.) — cards stay session-local
+    // Event delivery must not turn a successful storage write into a UI failure.
   }
-  window.dispatchEvent(new CustomEvent(CARDS_EVENT));
+}
+
+function notifyCardsError(message) {
+  cardsNotice = String(message || "Could not save cards.");
+  dispatchCardsEvent(CARDS_ERROR_EVENT, { message: cardsNotice });
+}
+
+function isCardsEntry(card) {
+  return !!card && typeof card === "object" && !Array.isArray(card) && typeof card.name === "string" && typeof card.text === "string";
+}
+
+function validateCards(value) {
+  if (!Array.isArray(value)) return ["cards data must be an array"];
+  const problems = [];
+  value.forEach((card, index) => {
+    if (!isCardsEntry(card)) problems.push(`card ${index + 1} must be an object with string name and text`);
+  });
+  return problems;
+}
+
+function readCardsSnapshot(storage) {
+  const state = { cards: [], raw: null, revision: null, problems: [], error: "", valid: false, locked: true, readError: false };
+  if (!storage) {
+    state.error = "Browser storage is unavailable; cards cannot be saved.";
+    state.readError = true;
+    return state;
+  }
+  let raw;
+  let revision;
+  try {
+    raw = storage.getItem(CARDS_KEY) ?? null;
+  } catch (e) {
+    state.error = `Could not read cards: ${e.message}`;
+    state.readError = true;
+    return state;
+  }
+  state.raw = raw;
+  try {
+    revision = storage.getItem(CARDS_REVISION_KEY) ?? null;
+  } catch (e) {
+    state.error = `Could not read the cards revision: ${e.message}`;
+    state.readError = true;
+    return state;
+  }
+  state.revision = revision || null;
+  if (raw === null) {
+    state.valid = true;
+    state.locked = false;
+    return state;
+  }
+  let parsed;
+  try {
+    parsed = JSON.parse(raw);
+  } catch (e) {
+    state.problems = [`invalid JSON: ${e.message}`];
+    state.error = `Cards data is corrupt: ${state.problems[0]}`;
+    return state;
+  }
+  state.problems = validateCards(parsed);
+  if (state.problems.length) {
+    // Keep a readable subset for display, but lock writes until a valid explicit
+    // reset/import. The original raw string remains untouched in state.raw.
+    state.cards = Array.isArray(parsed) ? parsed.filter(isCardsEntry) : [];
+    state.error = `Cards data needs repair: ${state.problems.join("; ")}`;
+    return state;
+  }
+  state.cards = parsed;
+  state.valid = true;
+  state.locked = false;
+  return state;
+}
+
+function sameCardsSnapshot(a, b) {
+  return !!a && !!b && a.raw === b.raw && a.revision === b.revision;
+}
+
+function makeCardsRevision() {
+  return `${Date.now().toString(36)}-${Math.random().toString(36).slice(2)}-${Math.random().toString(36).slice(2)}`;
+}
+
+function restoreCardsRevision(storage, oldRaw, oldRevision, newRevision) {
+  try {
+    if ((storage.getItem(CARDS_KEY) ?? null) !== oldRaw) return;
+    if ((storage.getItem(CARDS_REVISION_KEY) || null) !== newRevision) return;
+    if (oldRevision === null) {
+      if (typeof storage.removeItem === "function") storage.removeItem(CARDS_REVISION_KEY);
+      else storage.setItem(CARDS_REVISION_KEY, "");
+    } else storage.setItem(CARDS_REVISION_KEY, oldRevision);
+  } catch {
+    // The original value is still preserved; the next write will report a
+    // revision conflict rather than overwriting an unknown state.
+  }
+}
+
+function writeCardsSnapshot(storage, nextCards, expected, options = {}) {
+  const problems = validateCards(nextCards);
+  if (problems.length) return { ok: false, error: `Cannot save cards: ${problems.join("; ")}` };
+  if (!storage) return { ok: false, error: "Browser storage is unavailable; cards cannot be saved." };
+  const base = expected || cardsMeta;
+  if (!base || base.readError) return { ok: false, error: base?.error || "Cards snapshot is unavailable." };
+  const current = readCardsSnapshot(storage);
+  if (current.readError) return { ok: false, error: current.error, currentState: current };
+  if (!sameCardsSnapshot(current, base)) {
+    return { ok: false, conflict: true, error: "Cards changed in another tab; reload before saving.", currentState: current };
+  }
+  if ((base.locked || current.locked) && !options.force) {
+    return { ok: false, error: base.error || current.error || "Cards data must be repaired before saving.", currentState: current };
+  }
+  if (!current.valid && !options.force) {
+    return { ok: false, error: current.error || "Cards data must be repaired before saving.", currentState: current };
+  }
+  let raw;
+  try {
+    raw = JSON.stringify(nextCards);
+  } catch (e) {
+    return { ok: false, error: `Could not serialize cards: ${e.message}` };
+  }
+  const revision = makeCardsRevision();
+  // Write the revision first. If the value write fails, the old value is still
+  // in place and its revision can be restored without rolling back user data.
+  // localStorage has no atomic compare-and-swap: another tab can still write
+  // between the final check and setItem(). The storage event/revision check must
+  // then reload or report a conflict rather than claiming this write won.
+  try {
+    storage.setItem(CARDS_REVISION_KEY, revision);
+  } catch (e) {
+    return { ok: false, error: `Could not save cards: ${e.message}`, currentState: readCardsSnapshot(storage) };
+  }
+  let latestRaw;
+  let latestRevision;
+  try {
+    latestRaw = storage.getItem(CARDS_KEY) ?? null;
+    latestRevision = storage.getItem(CARDS_REVISION_KEY) || null;
+  } catch (e) {
+    restoreCardsRevision(storage, current.raw, current.revision, revision);
+    return { ok: false, error: `Could not verify cards before saving: ${e.message}`, currentState: readCardsSnapshot(storage) };
+  }
+  if (latestRaw !== current.raw || latestRevision !== revision) {
+    return { ok: false, conflict: true, error: "Cards changed while saving; reload before retrying.", currentState: readCardsSnapshot(storage) };
+  }
+  try {
+    storage.setItem(CARDS_KEY, raw);
+  } catch (e) {
+    restoreCardsRevision(storage, current.raw, current.revision, revision);
+    const currentState = readCardsSnapshot(storage);
+    return {
+      ok: false,
+      error: `Could not save cards: ${e.message}`,
+      currentState,
+      conflict: !sameCardsSnapshot(currentState, current),
+    };
+  }
+  return {
+    ok: true,
+    raw,
+    revision,
+    state: { ...current, cards: nextCards, raw, revision, problems: [], error: "", valid: true, locked: false, readError: false },
+  };
+}
+
+function reloadCardsFromStorage(reason = "storage") {
+  const next = readCardsSnapshot(cardsStorage());
+  const hadNotice = !!cardsNotice;
+  const changed = !sameCardsSnapshot(next, cardsMeta) || next.error !== cardsMeta?.error || next.valid !== cardsMeta?.valid;
+  cardsMeta = next;
+  // A corrupt external value never replaces the last good in-memory snapshot.
+  if (next.valid) cards = next.cards;
+  if (!next.valid) cardsNotice = next.error || "Cards data could not be loaded safely.";
+  else if (reason === "conflict") cardsNotice = "Cards changed in another tab; reloaded the newer saved cards. The stale change was not written.";
+  else if (reason === "write-error") cardsNotice = "The card write outcome was uncertain; reloaded the stored cards.";
+  else cardsNotice = "";
+  if (changed || hadNotice || reason !== "storage") dispatchCardsEvent(CARDS_RELOAD_EVENT, { reason });
+  return changed;
+}
+
+function saveCards(nextCards = cards, options = {}) {
+  const result = writeCardsSnapshot(cardsStorage(), nextCards, cardsMeta, options);
+  if (result.ok) {
+    cards = nextCards;
+    cardsMeta = result.state;
+    cardsNotice = "";
+    dispatchCardsEvent(CARDS_EVENT, { revision: result.revision });
+    return true;
+  }
+  const message = result.error || "Could not save cards.";
+  const current = result.currentState;
+  if (result.conflict || (current && !sameCardsSnapshot(current, cardsMeta))) {
+    reloadCardsFromStorage(result.conflict ? "conflict" : "write-error");
+    cardsNotice = `${message} The stored cards were reloaded; no stale change was reported as saved.`;
+    notifyCardsError(cardsNotice);
+  } else {
+    if (current) cardsMeta = current;
+    cardsNotice = message;
+    notifyCardsError(message);
+  }
+  return false;
 }
 
 function loadUiScale() {
@@ -625,8 +847,19 @@ class MagikTextEditor {
     this.align = "left";
     this.spellOn = true;
 
+    this.storageError = el("div", "magik-storage-error");
+    this.storageError.setAttribute("role", "alert");
+    this.storageError.style.display = "none";
+    this.cardsResetArmed = false;
+    this.cardImportOpen = false;
+    this.cardImportText = "";
+    this.cardImportMessage = "";
+    this.newCardDraft = { name: "", text: "" };
+    this.activeBadgeDrag = null;
+
     this.cardsRow = el("div", "magik-cards");
     this.renderCards();
+    this.showCardsError(cardsNotice || cardsMeta.error || "");
 
     this.body = el("div", "magik-body");
     this.pre = document.createElement("pre");
@@ -680,15 +913,40 @@ class MagikTextEditor {
       }
     });
 
-    this.root.append(toolbar, this.cardsRow, this.body, this.panel, this.handle);
+    this.root.append(toolbar, this.cardsRow, this.storageError, this.body, this.panel, this.handle);
 
     this.onChange = null;
 
     this.ta.addEventListener("input", () => this.commit());
     this.ta.addEventListener("scroll", () => this.syncScroll());
     this.ta.addEventListener("keydown", (e) => this.onKeydown(e));
-    this.cardsListener = () => this.renderCards();
+    this.cardsListener = () => {
+      this.showCardsError(cardsNotice || cardsMeta.error || "");
+      this.renderCards();
+    };
+    this.cardsReloadListener = () => {
+      this.showCardsError(cardsNotice || cardsMeta.error || "");
+      this.renderCards();
+      if (this.panel.style.display !== "none") this.renderPanel();
+    };
+    this.cardsErrorListener = (event) => {
+      this.showCardsError(event?.detail?.message || cardsNotice || cardsMeta.error || "");
+    };
+    this.cardsStorageListener = (event) => {
+      if (event.key === CARDS_KEY || event.key === CARDS_REVISION_KEY || event.key === null) reloadCardsFromStorage("storage");
+    };
     window.addEventListener(CARDS_EVENT, this.cardsListener);
+    window.addEventListener(CARDS_RELOAD_EVENT, this.cardsReloadListener);
+    window.addEventListener(CARDS_ERROR_EVENT, this.cardsErrorListener);
+    window.addEventListener("storage", this.cardsStorageListener);
+  }
+
+  showCardsError(message) {
+    if (!this.storageError) return;
+    const text = String(message || "");
+    this.storageError.textContent = text;
+    this.storageError.style.display = text ? "block" : "none";
+    this.storageError.title = text;
   }
 
   getUiScale() {
@@ -753,7 +1011,10 @@ class MagikTextEditor {
     if (willOpen) this.renderPanel();
   }
 
-  renderPanel() {
+  renderPanel(options = {}) {
+    if (options.preserveDraft !== false && this.newName && this.newText) {
+      this.newCardDraft = { name: this.newName.value, text: this.newText.value };
+    }
     this.panel.replaceChildren();
     cards.forEach((card, i) => {
       const row = el("div", "magik-panel-row");
@@ -762,9 +1023,8 @@ class MagikTextEditor {
       name.placeholder = "name";
       name.value = card.name;
       name.addEventListener("input", () => {
-        card.name = name.value;
-        saveCards();
-        this.renderCards();
+        const next = cards.map((c, index) => (index === i ? { ...c, name: name.value } : c));
+        if (!saveCards(next)) name.value = cards[i]?.name ?? card.name;
       });
       const text = document.createElement("textarea");
       text.className = "magik-panel-text";
@@ -772,15 +1032,13 @@ class MagikTextEditor {
       text.rows = 2;
       text.value = card.text;
       text.addEventListener("input", () => {
-        card.text = text.value;
-        saveCards();
-        this.renderCards();
+        const next = cards.map((c, index) => (index === i ? { ...c, text: text.value } : c));
+        if (!saveCards(next)) text.value = cards[i]?.text ?? card.text;
       });
       const del = el("button", null, "✕");
       del.title = "Remove card";
       del.addEventListener("click", () => {
-        cards.splice(i, 1);
-        saveCards();
+        saveCards(cards.filter((_, index) => index !== i));
         this.renderPanel();
       });
       row.append(name, text, del);
@@ -795,20 +1053,93 @@ class MagikTextEditor {
     this.newText.className = "magik-panel-text";
     this.newText.placeholder = "text to insert";
     this.newText.rows = 2;
+    this.newName.value = this.newCardDraft.name;
+    this.newText.value = this.newCardDraft.text;
+    this.newName.addEventListener("input", () => {
+      this.newCardDraft.name = this.newName.value;
+    });
+    this.newText.addEventListener("input", () => {
+      this.newCardDraft.text = this.newText.value;
+    });
     const add = el("button", null, "Add");
     add.title = "Add card";
     add.addEventListener("click", () => {
       const text = this.newText.value;
       if (!text) return;
       const name = this.newName.value.trim() || text.trim().slice(0, 16) || `card ${cards.length + 1}`;
-      cards.push({ name, text });
-      saveCards();
-      this.renderPanel();
-      this.newName.value = "";
-      this.newText.value = "";
+      this.newCardDraft = { name: this.newName.value, text };
+      if (saveCards([...cards, { name, text }])) {
+        this.newCardDraft = { name: "", text: "" };
+        this.renderPanel({ preserveDraft: false });
+      }
+      // A failed write keeps this draft; a reload during the write also uses it.
     });
     addRow.append(this.newName, this.newText, add);
     this.panel.appendChild(addRow);
+
+    // Corrupt data and failed writes expose an explicit recovery path. A reset
+    // or import is the only operation allowed to replace a locked raw snapshot.
+    if (cardsMeta.locked || cardsNotice || cardsMeta.error) {
+      const recovery = el("div", "magik-panel-row magik-panel-new");
+      const reset = el("button", null, this.cardsResetArmed ? "Click again to reset cards" : "Reset cards");
+      reset.title = "Explicitly replace the stored cards with an empty valid array";
+      reset.addEventListener("click", () => {
+        if (!this.cardsResetArmed) {
+          this.cardsResetArmed = true;
+          this.renderPanel();
+          return;
+        }
+        this.cardsResetArmed = false;
+        if (saveCards([], { force: true })) this.cardImportMessage = "";
+        this.renderPanel();
+      });
+      const importButton = el("button", null, this.cardImportOpen ? "Close import" : "Import cards");
+      importButton.title = "Import a valid JSON array of cards";
+      importButton.addEventListener("click", () => {
+        this.cardImportOpen = !this.cardImportOpen;
+        this.cardImportMessage = "";
+        this.renderPanel();
+      });
+      recovery.append(reset, importButton);
+      this.panel.appendChild(recovery);
+
+      if (this.cardImportOpen) {
+        const importRow = el("div", "magik-panel-row");
+        const importText = el("textarea", "magik-panel-text");
+        importText.rows = 4;
+        importText.placeholder = '[{"name":"card","text":"text to insert"}]';
+        importText.value = this.cardImportText;
+        importText.addEventListener("input", () => (this.cardImportText = importText.value));
+        const applyImport = el("button", null, "Apply import");
+        applyImport.title = "Validate and explicitly replace the stored cards";
+        applyImport.addEventListener("click", () => {
+          let data;
+          try {
+            data = JSON.parse(this.cardImportText);
+          } catch (e) {
+            this.cardImportMessage = `Import not applied: invalid JSON: ${e.message}`;
+            this.renderPanel();
+            return;
+          }
+          const problems = validateCards(data);
+          if (problems.length) {
+            this.cardImportMessage = `Import not applied: ${problems.join("; ")}`;
+            this.renderPanel();
+            return;
+          }
+          const ok = saveCards(data, { force: true });
+          this.cardImportMessage = ok ? "" : cardsNotice || "Import was not saved.";
+          if (ok) {
+            this.cardImportOpen = false;
+            this.cardImportText = "";
+          }
+          this.renderPanel();
+        });
+        importRow.append(importText, applyImport);
+        this.panel.appendChild(importRow);
+      }
+      if (this.cardImportMessage) this.panel.appendChild(el("div", "magik-storage-error", this.cardImportMessage));
+    }
   }
 
   insertCard(text) {
@@ -867,6 +1198,7 @@ class MagikTextEditor {
   }
 
   renderLinkBadges() {
+    if (this.activeBadgeDrag) this.activeBadgeDrag.cancel();
     if (!this.linkBox || !this.linkApi) return;
     const i = this.linkIndex;
     const api = this.linkApi;
@@ -888,57 +1220,106 @@ class MagikTextEditor {
         if (e.button !== 0) return;
         e.preventDefault();
         e.stopPropagation();
+        // A second pointer must not take over an active drag or start another
+        // one on this editor. The initiating pointerId owns every later event.
+        if (this.activeBadgeDrag) return;
+        const doc = badge.ownerDocument || document;
+        const win = doc.defaultView || window;
+        const pointerId = e.pointerId;
         const startX = e.clientX;
         const startY = e.clientY;
         let dragged = false;
         let hoverRoot = null;
+        let ended = false;
+        let captured = false;
+        let session = null;
         badge.classList.add("magik-drag-src");
-        const move = (ev) => {
-          if (!dragged && Math.hypot(ev.clientX - startX, ev.clientY - startY) < 4) return;
-          dragged = true;
-          const t = document.elementFromPoint(ev.clientX, ev.clientY);
+
+        const updateHover = (ev) => {
+          if (typeof doc.elementFromPoint !== "function") return;
+          const t = doc.elementFromPoint(ev.clientX, ev.clientY);
           const root = t && t.closest ? t.closest(".magik-text-editor") : null;
           if (hoverRoot && hoverRoot !== root) hoverRoot.classList.remove("magik-link-target");
           hoverRoot = root;
           if (hoverRoot) hoverRoot.classList.add("magik-link-target");
         };
-        // Pointer capture + badge-local listeners (the resize-handle pattern):
-        // a pointerup released outside the window is still delivered to the
-        // capture target, so the drag can never stay armed and fire on a later
-        // unrelated pointerup (the phantom-link bug, F1).
-        // lostpointercapture doubles as pointercancel/interruption cleanup; the
-        // document capture-phase listener is the fallback for browsers without
-        // pointer capture. Actions happen only on a genuine pointerup — any
-        // other end path just cleans up.
-        let ended = false;
-        const end = (ev) => {
+        const move = (ev) => {
+          if (ended || ev.pointerId !== pointerId) return;
+          if (!Number.isFinite(ev.clientX) || !Number.isFinite(ev.clientY)) return;
+          if (!dragged && Math.hypot(ev.clientX - startX, ev.clientY - startY) < 4) return;
+          dragged = true;
+          updateHover(ev);
+        };
+        const cleanup = () => {
           if (ended) return;
           ended = true;
           badge.classList.remove("magik-drag-src");
           badge.removeEventListener("pointermove", move);
           badge.removeEventListener("pointerup", end);
+          badge.removeEventListener("pointercancel", end);
           badge.removeEventListener("lostpointercapture", end);
-          document.removeEventListener("pointerup", end, true);
+          doc.removeEventListener("pointermove", move, true);
+          doc.removeEventListener("pointerup", end, true);
+          doc.removeEventListener("pointercancel", end, true);
+          win.removeEventListener("blur", cancel);
           if (hoverRoot) hoverRoot.classList.remove("magik-link-target");
           hoverRoot = null;
-          if (!ev || ev.type !== "pointerup") return;
+          if (captured && typeof badge.releasePointerCapture === "function") {
+            try {
+              badge.releasePointerCapture(pointerId);
+            } catch {
+              // Capture may already have been released by the browser.
+            }
+          }
+          if (this.activeBadgeDrag === session) this.activeBadgeDrag = null;
+        };
+        const end = (ev) => {
+          if (ended) return;
+          // Blur has no pointerId and is handled by cancel(); every pointer
+          // event, including a second pointer's up/cancel, must match the owner.
+          if (ev && ev.type !== "blur" && ev.pointerId !== pointerId) return;
+          if (ev?.type === "pointerup" && Number.isFinite(ev.clientX) && Number.isFinite(ev.clientY)) {
+            if (!dragged && Math.hypot(ev.clientX - startX, ev.clientY - startY) >= 4) {
+              dragged = true;
+              updateHover(ev);
+            }
+          }
+          const complete = ev?.type === "pointerup";
+          cleanup();
+          if (!complete) return;
           if (dragged) {
-            const t = document.elementFromPoint(ev.clientX, ev.clientY);
-            const root = t && t.closest ? t.closest(".magik-text-editor") : null;
+            let root = null;
+            if (typeof doc.elementFromPoint === "function") {
+              const t = doc.elementFromPoint(ev.clientX, ev.clientY);
+              root = t && t.closest ? t.closest(".magik-text-editor") : null;
+            }
             const dst = root ? api.resolveRoot(root) : -1;
-            if (dst !== -1 && dst !== i) api.addLink(i, dst);
+            if (Number.isInteger(dst) && dst >= 0 && dst !== i) api.addLink(i, dst);
           } else if (j !== i) {
             api.removeLink(i, j);
           }
         };
+        const cancel = () => end();
+        session = { pointerId, cancel: () => end() };
+        this.activeBadgeDrag = session;
+
         badge.addEventListener("pointermove", move);
         badge.addEventListener("pointerup", end);
+        badge.addEventListener("pointercancel", end);
         badge.addEventListener("lostpointercapture", end);
-        document.addEventListener("pointerup", end, true);
+        // Document capture-phase listeners are the no-capture fallback and also
+        // cover browsers that retarget captured events through the document.
+        doc.addEventListener("pointermove", move, true);
+        doc.addEventListener("pointerup", end, true);
+        doc.addEventListener("pointercancel", end, true);
+        win.addEventListener("blur", cancel);
         try {
-          badge.setPointerCapture(e.pointerId);
+          if (typeof badge.setPointerCapture === "function") {
+            badge.setPointerCapture(pointerId);
+            captured = typeof badge.hasPointerCapture !== "function" || badge.hasPointerCapture(pointerId);
+          }
         } catch {
-          // capture unsupported — the document-level pointerup fallback still ends the drag
+          captured = false;
         }
       });
       this.linkBox.appendChild(badge);
@@ -1454,7 +1835,11 @@ function upgradeWidget(widget, name) {
 
     const origOnRemove = widget.onRemove?.bind(widget);
     widget.onRemove = () => {
+      if (editor.activeBadgeDrag) editor.activeBadgeDrag.cancel();
       window.removeEventListener(CARDS_EVENT, editor.cardsListener);
+      window.removeEventListener(CARDS_RELOAD_EVENT, editor.cardsReloadListener);
+      window.removeEventListener(CARDS_ERROR_EVENT, editor.cardsErrorListener);
+      window.removeEventListener("storage", editor.cardsStorageListener);
       if (origOnRemove) origOnRemove();
     };
 

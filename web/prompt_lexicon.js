@@ -30,6 +30,8 @@
 //     headers: { add: [{ terms, section, label, inherit }] } }
 
 export const LEXICON_KEY = "magik-text.anatomy-lexicon.v1";
+export const LEXICON_REVISION_KEY = `${LEXICON_KEY}.revision`;
+export const LEXICON_EVENT = "magik-text-lexicon-changed";
 export const SECTIONS = ["scene", "persona", "atmosphere_location", "camera_style", "other", "avoid"];
 export const WEIGHTS = { strong: 3, medium: 2, weak: 0.6 };
 export const LIST_NAMES = [
@@ -187,45 +189,131 @@ export function emptyUserLayer() {
 }
 
 const strings = (a) => (Array.isArray(a) ? a.map((x) => String(x).trim()).filter(Boolean) : []);
+const isRecord = (value) => !!value && typeof value === "object" && !Array.isArray(value);
 
-// Normalizes whatever was stored/imported into a valid user layer; problems are reported, never thrown.
+function stringsWithProblems(value, label, problems) {
+  if (value === undefined) return [];
+  if (!Array.isArray(value)) {
+    problems.push(`${label} must be an array`);
+    return [];
+  }
+  return value
+    .map((entry, index) => {
+      if (typeof entry !== "string") problems.push(`${label}[${index}] must be a string`);
+      return String(entry).trim();
+    })
+    .filter(Boolean);
+}
+
+function recordField(value, label, problems) {
+  if (value === undefined) return {};
+  if (!isRecord(value)) {
+    problems.push(`${label} must be an object`);
+    return {};
+  }
+  return value;
+}
+
+// Normalizes stored/imported data into a user layer and reports every repair.
+// Callers can therefore distinguish a valid layer from a lossy sanitization.
 export function sanitizeUserLayer(input) {
   const out = emptyUserLayer();
   const problems = [];
-  if (!input || typeof input !== "object" || Array.isArray(input)) {
+  if (!isRecord(input)) {
     if (input !== undefined && input !== null) problems.push("not an object");
     return { layer: out, problems };
   }
-  for (const [id, v] of Object.entries(input.add || {})) {
-    out.add[id] = { terms: strings(v && v.terms), patterns: strings(v && v.patterns) };
+  if (input.version !== undefined && input.version !== 1) problems.push(`unsupported version: ${JSON.stringify(input.version)}`);
+
+  const add = recordField(input.add, "add", problems);
+  for (const [id, value] of Object.entries(add)) {
+    if (!isRecord(value)) {
+      problems.push(`add.${id} must be an object`);
+      continue;
+    }
+    out.add[id] = {
+      terms: stringsWithProblems(value.terms, `add.${id}.terms`, problems),
+      patterns: stringsWithProblems(value.patterns, `add.${id}.patterns`, problems),
+    };
   }
-  for (const [id, v] of Object.entries(input.remove || {})) out.remove[id] = strings(v);
-  out.disable = [...new Set(strings(input.disable))];
+
+  const remove = recordField(input.remove, "remove", problems);
+  for (const [id, value] of Object.entries(remove)) {
+    if (!Array.isArray(value)) {
+      problems.push(`remove.${id} must be an array`);
+      continue;
+    }
+    out.remove[id] = stringsWithProblems(value, `remove.${id}`, problems);
+  }
+  if (input.disable !== undefined) out.disable = [...new Set(stringsWithProblems(input.disable, "disable", problems))];
+
+  let entries = [];
+  if (input.entries !== undefined) {
+    if (!Array.isArray(input.entries)) problems.push("entries must be an array");
+    else entries = input.entries;
+  }
   const ids = new Set();
-  for (const e of Array.isArray(input.entries) ? input.entries : []) {
-    if (!e || typeof e !== "object" || !e.id || ids.has(e.id)) {
-      problems.push(`entry skipped: ${JSON.stringify(e && e.id)}`);
+  for (const entry of entries) {
+    if (!isRecord(entry) || typeof entry.id !== "string" || !entry.id || ids.has(entry.id)) {
+      problems.push(`entry skipped: ${JSON.stringify(entry && entry.id)}`);
       continue;
     }
-    if (!SECTIONS.includes(e.section) || !String(e.label || "").trim() || weightOf(e.weight ?? "medium") === null) {
-      problems.push(`entry skipped (needs a valid section, label and weight): ${JSON.stringify(e.id)}`);
-      continue;
+    const before = problems.length;
+    if (!SECTIONS.includes(entry.section)) problems.push(`entry skipped (unknown section): ${JSON.stringify(entry.id)}`);
+    if (typeof entry.label !== "string" || !entry.label.trim()) problems.push(`entry skipped (missing label): ${JSON.stringify(entry.id)}`);
+    const weight = entry.weight === undefined ? "medium" : entry.weight;
+    if (weightOf(weight) === null) problems.push(`entry skipped (bad weight): ${JSON.stringify(entry.id)}`);
+    if (entry.scope !== undefined && entry.scope !== "match" && entry.scope !== "piece") problems.push(`entry skipped (bad scope): ${JSON.stringify(entry.id)}`);
+    for (const key of ["enabled", "caseSensitive", "splitBefore"]) {
+      if (entry[key] !== undefined && typeof entry[key] !== "boolean") problems.push(`entry skipped (bad ${key}): ${JSON.stringify(entry.id)}`);
     }
-    ids.add(e.id);
+    const terms = stringsWithProblems(entry.terms, `entry ${entry.id}.terms`, problems);
+    const patterns = stringsWithProblems(entry.patterns, `entry ${entry.id}.patterns`, problems);
+    if (problems.length !== before) continue;
+    ids.add(entry.id);
     out.entries.push({
-      id: String(e.id), section: e.section, label: String(e.label || ""), weight: e.weight ?? "medium",
-      scope: e.scope === "match" ? "match" : "piece", terms: strings(e.terms), patterns: strings(e.patterns),
-      ...(e.enabled === false ? { enabled: false } : {}), ...(e.caseSensitive ? { caseSensitive: true } : {}), ...(e.splitBefore ? { splitBefore: true } : {}),
+      id: entry.id,
+      section: entry.section,
+      label: entry.label,
+      weight,
+      scope: entry.scope === "match" ? "match" : "piece",
+      terms,
+      patterns,
+      ...(entry.enabled === false ? { enabled: false } : {}),
+      ...(entry.caseSensitive ? { caseSensitive: true } : {}),
+      ...(entry.splitBefore ? { splitBefore: true } : {}),
     });
   }
+
+  const lists = recordField(input.lists, "lists", problems);
   for (const name of LIST_NAMES) {
-    const l = input.lists && input.lists[name];
-    if (l) out.lists[name] = { add: strings(l.add), remove: strings(l.remove) };
+    const value = lists[name];
+    if (value === undefined) continue;
+    if (!isRecord(value)) {
+      problems.push(`lists.${name} must be an object`);
+      continue;
+    }
+    out.lists[name] = {
+      add: stringsWithProblems(value.add, `lists.${name}.add`, problems),
+      remove: stringsWithProblems(value.remove, `lists.${name}.remove`, problems),
+    };
   }
-  for (const h of (input.headers && Array.isArray(input.headers.add)) ? input.headers.add : []) {
-    if (h && SECTIONS.includes(h.section) && h.label && strings(h.terms).length) {
-      out.headers.add.push({ terms: strings(h.terms), section: h.section, label: String(h.label), inherit: !!h.inherit });
-    } else problems.push(`header skipped: ${JSON.stringify(h && h.terms)}`);
+
+  const headers = recordField(input.headers, "headers", problems);
+  if (headers.add !== undefined && !Array.isArray(headers.add)) problems.push("headers.add must be an array");
+  for (const header of Array.isArray(headers.add) ? headers.add : []) {
+    if (!isRecord(header)) {
+      problems.push(`header skipped: ${JSON.stringify(header && header.terms)}`);
+      continue;
+    }
+    const before = problems.length;
+    const terms = stringsWithProblems(header.terms, "header.terms", problems);
+    if (!SECTIONS.includes(header.section) || typeof header.label !== "string" || !header.label || !terms.length) {
+      problems.push(`header skipped: ${JSON.stringify(header && header.terms)}`);
+    }
+    if (header.inherit !== undefined && typeof header.inherit !== "boolean") problems.push("header.inherit must be a boolean");
+    if (problems.length !== before) continue;
+    out.headers.add.push({ terms, section: header.section, label: header.label, inherit: !!header.inherit });
   }
   return { layer: out, problems };
 }
@@ -264,22 +352,194 @@ export function compileWithUser(base, userLayer) {
 }
 
 // ---------------------------------------------------------------- persistence
-export function loadUserLayer(storage) {
+const userLayerStates = new WeakMap();
+
+function trackUserLayerState(storage, state) {
+  if (storage && (typeof storage === "object" || typeof storage === "function")) userLayerStates.set(storage, state);
+}
+
+function readUserLayerState(storage, track = true) {
+  const state = { layer: emptyUserLayer(), raw: null, revision: null, problems: [], error: "", valid: false, locked: true, readError: false };
+  const finish = () => {
+    if (track) trackUserLayerState(storage, state);
+    return state;
+  };
+  if (!storage) {
+    state.error = "Browser storage is unavailable; the lexicon cannot be saved.";
+    state.readError = true;
+    return finish();
+  }
+  let raw;
+  let revision;
   try {
-    const raw = storage && storage.getItem(LEXICON_KEY);
-    return raw ? sanitizeUserLayer(JSON.parse(raw)).layer : emptyUserLayer();
+    raw = storage.getItem(LEXICON_KEY) ?? null;
+  } catch (e) {
+    state.error = `Could not read the lexicon: ${e?.message || String(e)}`;
+    state.readError = true;
+    return finish();
+  }
+  state.raw = raw;
+  try {
+    revision = storage.getItem(LEXICON_REVISION_KEY) ?? null;
+  } catch (e) {
+    state.error = `Could not read the lexicon revision: ${e?.message || String(e)}`;
+    state.readError = true;
+    return finish();
+  }
+  state.revision = revision || null;
+  if (raw === null) {
+    state.valid = true;
+    state.locked = false;
+    return finish();
+  }
+  let data;
+  try {
+    data = JSON.parse(raw);
+  } catch (e) {
+    state.problems = [`invalid JSON: ${e?.message || String(e)}`];
+    state.error = `Lexicon data is corrupt: ${state.problems[0]}`;
+    return finish();
+  }
+  let sanitized;
+  try {
+    sanitized = sanitizeUserLayer(data);
+  } catch (e) {
+    state.problems = [`sanitize error: ${e?.message || String(e)}`];
+    state.error = `Lexicon data needs repair: ${state.problems[0]}`;
+    return finish();
+  }
+  state.layer = sanitized.layer;
+  state.problems = sanitized.problems;
+  if (state.problems.length) {
+    state.error = `Lexicon data needs repair: ${state.problems.join("; ")}`;
+    return finish();
+  }
+  state.valid = true;
+  state.locked = false;
+  return finish();
+}
+
+export function loadUserLayerState(storage) {
+  return readUserLayerState(storage, true);
+}
+
+// Backwards-compatible layer-only API. Anatomy uses loadUserLayerState() so it
+// can display corruption and revision information instead of discarding it.
+export function loadUserLayer(storage) {
+  return loadUserLayerState(storage).layer;
+}
+
+function sameUserLayerSnapshot(a, b) {
+  return !!a && !!b && a.raw === b.raw && a.revision === b.revision;
+}
+
+function makeUserLayerRevision() {
+  return `${Date.now().toString(36)}-${Math.random().toString(36).slice(2)}-${Math.random().toString(36).slice(2)}`;
+}
+
+function restoreUserLayerRevision(storage, oldRaw, oldRevision, newRevision) {
+  try {
+    if ((storage.getItem(LEXICON_KEY) ?? null) !== oldRaw) return;
+    if ((storage.getItem(LEXICON_REVISION_KEY) || null) !== newRevision) return;
+    if (oldRevision === null) {
+      if (typeof storage.removeItem === "function") storage.removeItem(LEXICON_REVISION_KEY);
+      else storage.setItem(LEXICON_REVISION_KEY, "");
+    } else storage.setItem(LEXICON_REVISION_KEY, oldRevision);
   } catch {
-    return emptyUserLayer();
+    // Never overwrite an unknown newer revision while attempting cleanup.
   }
 }
 
-export function saveUserLayer(storage, layer) {
+function writeUserLayerSnapshot(storage, candidate, raw, current) {
+  // localStorage has no atomic compare-and-swap. The raw+revision checks narrow
+  // the race, but a competing tab can write after the final check and before
+  // setItem(); its storage event must trigger a reload/conflict report.
+  const revision = makeUserLayerRevision();
   try {
-    storage.setItem(LEXICON_KEY, JSON.stringify(sanitizeUserLayer(layer).layer));
-    return true;
-  } catch {
-    return false;
+    storage.setItem(LEXICON_REVISION_KEY, revision);
+  } catch (e) {
+    const currentState = readUserLayerState(storage, false);
+    return { ok: false, error: `Could not save the lexicon: ${e?.message || String(e)}`, currentState, conflict: !sameUserLayerSnapshot(currentState, current) };
   }
+  let latestRaw;
+  let latestRevision;
+  try {
+    latestRaw = storage.getItem(LEXICON_KEY) ?? null;
+    latestRevision = storage.getItem(LEXICON_REVISION_KEY) || null;
+  } catch (e) {
+    restoreUserLayerRevision(storage, current.raw, current.revision, revision);
+    const currentState = readUserLayerState(storage, false);
+    return { ok: false, error: `Could not verify the lexicon before saving: ${e?.message || String(e)}`, currentState, conflict: !sameUserLayerSnapshot(currentState, current) };
+  }
+  if (latestRaw !== current.raw || latestRevision !== revision) {
+    const currentState = readUserLayerState(storage, false);
+    return { ok: false, conflict: true, error: "The lexicon changed while saving; reload before retrying.", currentState };
+  }
+  try {
+    storage.setItem(LEXICON_KEY, raw);
+  } catch (e) {
+    restoreUserLayerRevision(storage, current.raw, current.revision, revision);
+    const currentState = readUserLayerState(storage, false);
+    return {
+      ok: false,
+      error: `Could not save the lexicon: ${e?.message || String(e)}`,
+      currentState,
+      conflict: !sameUserLayerSnapshot(currentState, current),
+    };
+  }
+  return {
+    ok: true,
+    raw,
+    revision,
+    state: { ...current, layer: candidate, raw, revision, problems: [], error: "", valid: true, locked: false, readError: false },
+  };
+}
+
+// Detailed form used by Anatomy for rollback/conflict UI. The boolean wrapper
+// below remains available to existing pure callers.
+export function saveUserLayerResult(storage, layer, expected, options = {}) {
+  options = options || {};
+  let sanitized;
+  try {
+    sanitized = sanitizeUserLayer(layer);
+  } catch (e) {
+    return { ok: false, error: `Could not sanitize the lexicon: ${e?.message || String(e)}` };
+  }
+  if (sanitized.problems.length) {
+    return { ok: false, error: `Invalid lexicon: ${sanitized.problems.join("; ")}`, problems: sanitized.problems };
+  }
+  if (!storage) return { ok: false, error: "Browser storage is unavailable; the lexicon cannot be saved." };
+  let base = expected;
+  if (!base && userLayerStates.has(storage)) base = userLayerStates.get(storage);
+  if (!base) base = readUserLayerState(storage, false);
+  if (base.readError) return { ok: false, error: base.error || "The lexicon snapshot is unavailable." };
+  const current = readUserLayerState(storage, false);
+  if (current.readError) return { ok: false, error: current.error, currentState: current };
+  if (!sameUserLayerSnapshot(current, base)) {
+    return { ok: false, conflict: true, error: "The lexicon changed in another tab; reload before saving.", currentState: current };
+  }
+  if ((base.locked || current.locked) && !options.force) {
+    return { ok: false, error: base.error || current.error || "The lexicon must be repaired before saving.", currentState: current };
+  }
+  if (!current.valid && !options.force) {
+    return { ok: false, error: current.error || "The lexicon must be repaired before saving.", currentState: current };
+  }
+  let raw;
+  try {
+    raw = JSON.stringify(sanitized.layer);
+  } catch (e) {
+    return { ok: false, error: `Could not serialize the lexicon: ${e?.message || String(e)}` };
+  }
+  const result = writeUserLayerSnapshot(storage, sanitized.layer, raw, current);
+  if (result.ok) {
+    trackUserLayerState(storage, result.state);
+    return { ...result, layer: sanitized.layer };
+  }
+  return result;
+}
+
+export function saveUserLayer(storage, layer, expected, options) {
+  return saveUserLayerResult(storage, layer, expected, options).ok;
 }
 
 export const exportUserLayer = (layer) => JSON.stringify(sanitizeUserLayer(layer).layer, null, 2);
@@ -289,7 +549,7 @@ export function importUserLayer(jsonText) {
   try {
     data = JSON.parse(jsonText);
   } catch (e) {
-    return { ok: false, layer: emptyUserLayer(), problems: [`invalid JSON: ${e.message}`] };
+    return { ok: false, layer: emptyUserLayer(), problems: [`invalid JSON: ${e?.message || String(e)}`] };
   }
   const { layer, problems } = sanitizeUserLayer(data);
   return { ok: problems.length === 0, layer, problems };

@@ -47,6 +47,23 @@ and support for comments inside prompts.
   as empty entries. Use `\n` (or `\t`) in the delimiter for a newline (tab); escapes work
   anywhere in it, e.g. `, \n`. Write `\\` for a literal backslash.
 
+## Workflow and API compatibility
+
+The frontend continues to use its compact display layout and the existing `links`
+widget format. The V3 backend schema and execution result always use ten panel
+slots followed by ten concat slots (`text`…`text10`, `concat`…`concat10`).
+Hidden panels are empty and invalid or out-of-range links are omitted. The
+frontend remaps only the returned API prompt's outgoing concat links to those
+fixed backend slots; it does not rewrite saved workflow JSON or graph links.
+When writing API-format prompts by hand, use the fixed backend output indices.
+Wildcard expansion remains frontend-only.
+
+Cards, lexicon, and Anatomy geometry persistence use revision checks and storage
+events to reject stale snapshots and report conflicts. `localStorage` has no
+atomic compare-and-set operation, so a true simultaneous cross-tab write race
+still cannot be guaranteed; reload or report the conflict rather than assuming
+atomic safety.
+
 ## Text editor
 
 The text boxes are rendered by a custom JS editor instead of the default
@@ -71,10 +88,10 @@ textarea. It provides:
   or press `Fit Panel` on the panel's title row to grow/shrink the panel to fit its text;
   `fit all` in the menu row does this for every panel at once. `Fit Text` on the title row
   instead sets the font size so the text best fits the current panel height with no scrolling).
-  Font size, alignment, color, height, spellcheck and the word-wrap toggle are stored per panel in the node's properties, i.e. inside the
-  workflow (so they travel with it, survive copy/paste, follow a panel when panels above it are closed, and are copied
-  by the duplicate button). Values saved by older versions in local storage are imported once when such a workflow is
-  loaded. There is also a per-node UI size setting
+  Font size, alignment, color, height and spellcheck are stored in browser
+  localStorage under node-id/panel-name keys; they are not workflow properties
+  and do not follow panels or copy/paste. The word-wrap toggle is session-only.
+  The duplicate button copies font size only. There is also a per-node UI size setting
   (the `ui` slider in the menu row at the top of each node, stepping through
   75% / 85% / 100% / 115% / 130% / 150% / 175% / 200% / 300% / 400% / … / 1000%;
   the new size is applied when the slider is released — while dragging, only the
@@ -85,8 +102,8 @@ textarea. It provides:
   content when the slider is released. The one exception is very
   large UI sizes: a panel's height never drops below its (scaled) toolbar/title/cards plus a small text area, so it grows
   only as much as needed to keep the text visible, and collapsed panels scale with the UI size too. Persisted
-  per node in the node's properties, i.e. inside the workflow (so it travels with it and survives copy/paste);
-  the old global local-storage value is imported once as each node's initial value. Independent of
+  per node in the node's `magik-ui-scale` property, so it travels with the workflow. Until a node writes that
+  property, it uses the legacy global local-storage value as a fallback. Independent of
   the per-panel font size. The status bar shows
   line/word/character counts, including the character count after comments
   are removed
@@ -96,10 +113,11 @@ textarea. It provides:
   edit and remove cards. Cards are shared by all Magik text editors and stored
   in the browser's local storage.
 - **wildcards toggle** (`wild` button in each panel's toolbar, on by default):
-  when on, the panel's text is expanded with ComfyUI's dynamic-prompt rules
-  at queue time — `{a|b|c}` picks one option at random (nesting and `\{`
-  escapes work, `/* */` and `//` comments are stripped, exactly like ComfyUI's
-  built-in dynamic prompts). When off, the text is sent verbatim.
+  when on, the pack expands nested `{a|b|c}` choices and escapes at queue time,
+  strips block comments and line-start `//` comments, and preserves URLs and
+  mid-line `//`. `#` and block comments are also stripped by backend output
+  processing. When off, the widget value bypasses choice expansion; backend
+  comment stripping still applies.
 - **panel title**: each panel has its own prominent title row (full-width, bold, larger
   font) just under its toolbar; renaming the title changes the **label** of the
   corresponding output slot to `<index>-<title>` (1-based index, e.g. `3-bob`; the
@@ -159,27 +177,28 @@ are recognized and stripped by the node at execution time:
 
 A `#` in the middle of a line (e.g. a hex color) is kept as-is. Only the
 comment text is removed; surrounding whitespace and newlines are preserved.
-The full text, comments included, is stored in the workflow, so you can keep
-commenting and uncommenting freely.
+CR and LF both terminate lines. Line state is determined from the original
+input, including text inside block comments: for example, `a/* note */# color`
+keeps `# color` as mid-line literal text, while a `#` after an actual CR/LF
+starts a comment. The full text, comments included, is stored in the workflow,
+so you can keep commenting and uncommenting freely.
 
 ## Changelog
 
 - **Duplicate copies the font size too**: the ⧉ button now also copies the
   origin panel's per-panel font size to the new panel (stored under the new
   panel's own key).
-- **Bug fixes**: a wildcard choice that is entirely a `#` comment (e.g.
-  `{a|# note}`) is no longer picked — it used to send an empty prompt about
-  half the time, and an all-commented block `{# note}` now resolves to an
-  empty prompt; `Magik Text 7x Concat` text keeps `//` mid-line (URLs are no
-  longer truncated to `https:` at queue time) by using the same comment rules
-  as the panel node; pathological input (e.g. thousands of nested `{`) no
-  longer aborts the entire queue — the raw text is sent instead, with a
-  console warning; dragging a panel badge and releasing outside the window no
-  longer leaves the drag armed, so a later unrelated click can't create or
-  remove a link by accident; a Magik Text node keeps its saved height when the
-  workflow is reloaded instead of ratcheting taller on every load (the node
-  re-fits to its content when the UI-size slider is released, so saved heights
-  stay in sync with the scaled chrome).
+- **Bug fixes**: wildcard choice analysis is recursive and comment-aware,
+  including nested comment-only options; genuine empty options remain
+  supported. Safe text serializers preserve URLs and contain pathological
+  recursion, with visible fallback warnings. Badge dragging handles pointer
+  cancellation and fallback movement, output rebuilds preserve surviving wires
+  by identity, and reload sizing performs a post-mount refit without growing
+  width.
+- **Persistence fixes**: failed card/lexicon writes no longer report success;
+  corrupt raw data is preserved until explicit reset/import; revision checks
+  and storage events report stale-tab conflicts. A true simultaneous
+  `localStorage` write race remains non-atomic and requires browser testing.
 - **Bug fixes**: the panel title box no longer reverts a legitimate rename after panels are
   closed or duplicated (it compared against the title captured when the node was created);
   links that point past the last panel are dropped instead of concatenating an empty value;
@@ -196,9 +215,15 @@ commenting and uncommenting freely.
   in the workflow): each node's `ui` slider sets that node's scale, stored in
   the node's properties so it travels with the workflow; the old global
   local-storage value is imported once per node.
-- **Output links survive a browser refresh**: the output-slot rebuild now
-  matches slots by name and does nothing when the saved layout already matches,
-  so reloads no longer disconnect links.
+- **Output links survive a browser refresh**: output rebuilds snapshot wires
+  before mutation and match panel/concat identity, including ordered concat
+  pairs, then reconnect surviving links with their requested IDs. API-only slot
+  remapping does not alter saved workflow or graph data.
+- **Wire safety hardening**: compact concat identity uses positional fallback
+  only when it agrees with saved pair evidence. Ambiguous, conflicting, or
+  malformed-link states preserve wires and block later drop/rebuild edits until
+  repaired. Numeric target slots are strict, and duplicated font size is
+  persisted only after a successful panel commit.
 - **UI-scale slider no longer flickers while dragging**: the new scale is
   applied only when the slider is released (`change`); during the drag only the
   percentage label updates.
@@ -211,10 +236,10 @@ commenting and uncommenting freely.
   size so the text fits the current panel height without scrolling) on the
   right; the top menu row has a `fit all` button that fits every panel's height
   at once. The global `ui` slider now goes up to 1000% (was 200%).
-- **Concat outputs are compact**: linking panels adds the joined output right
-  after the last panel instead of exposing all 10 panel slots (`3-text3`…
-  `10-text10`). Links survive panel add/remove/close, and old workflows using
-  the padded layout are migrated automatically on load.
+- **Concat outputs are compact in the frontend**: linking panels adds the joined
+  output right after the last panel instead of exposing all 10 panel slots
+  (`3-text3`… `10-text10`). Links survive panel add/remove/close. Backend V3
+  execution uses the fixed 10+10 output layout, with API-only link remapping.
 - Closing a panel is blocked while its own output **or any later panel's**
   output is connected (their values shift up on close).
 - The **Magik Text 7x Concat** `delimiter` honors `\t` and `\n` anywhere in it
