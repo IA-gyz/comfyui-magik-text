@@ -1,0 +1,8 @@
+{
+  "name": "comfyui-magik-text",
+  "private": true,
+  "type": "module",
+  "engines": { "node": ">=22.7" },
+  "scripts": { "test": "for t in tests/test_*.mjs; do node \"$t\" || exit 1; done" },
+  "devDependencies": { "jsdom": "^26.0.0" }
+}

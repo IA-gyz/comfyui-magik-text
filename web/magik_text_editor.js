@@ -773,6 +773,7 @@ class MagikTextEditor {
     this.colorKeyFn = null;
     this.spellKeyFn = null;
     this.collapseSet = null;
+    this.fontColor = null; // null = theme default
     this.onHeightChanging = null;
     this.onHeightChanged = null;
     this.applyHeight();
@@ -1142,9 +1143,27 @@ class MagikTextEditor {
     }
   }
 
+  // Every programmatic edit goes through here. execCommand joins the browser's
+  // undo history; setRangeText and assigning .value do not.
+  replaceRange(text, start, end) {
+    const ta = this.ta;
+    const before = ta.value;
+    const expected = before.slice(0, start) + text + before.slice(end);
+    if (expected !== before) {
+      ta.focus();
+      ta.setSelectionRange(start, end);
+      try {
+        document.execCommand(text ? "insertText" : "delete", false, text);
+      } catch {}
+      // fallback if the command is refused: the edit still happens, without undo
+      if (ta.value === before) ta.setRangeText(text, start, end, "end");
+    }
+    ta.setSelectionRange(start + text.length, start + text.length);
+  }
+
   insertCard(text) {
     const ta = this.ta;
-    ta.setRangeText(text, ta.selectionStart, ta.selectionEnd, "end");
+    this.replaceRange(text, ta.selectionStart, ta.selectionEnd);
     this.commit();
     ta.focus();
   }
@@ -1444,7 +1463,35 @@ class MagikTextEditor {
     }
   }
 
+  // Everything about a panel's look, so it can follow its text and be saved.
+  getStyle() {
+    return {
+      font: this.fontSize,
+      height: this.height,
+      align: this.align,
+      color: this.fontColor,
+      spell: this.spellOn,
+    };
+  }
+
+  // Missing fields mean "default". Applies only; it never writes storage.
+  applyStyle(style) {
+    const s = style ?? {};
+    this.setFontSize(Number.isFinite(s.font) ? s.font : DEFAULT_FONT_SIZE, false);
+    this.setHeight(Number.isFinite(s.height) ? s.height : EDITOR_HEIGHT, false);
+    this.setAlign(s.align ?? "left", false);
+    this.setSpellcheck(s.spell ?? true, false);
+    if (s.color) {
+      this.setFontColor(s.color, false);
+    } else {
+      this.fontColor = null;
+      this.pre.style.color = "";
+      if (this.colorInput) this.colorInput.value = "#dddddd";
+    }
+  }
+
   setFontColor(hex, save = true) {
+    this.fontColor = hex;
     this.pre.style.color = hex;
     if (this.colorInput && this.colorInput.value !== hex) this.colorInput.value = hex;
     if (save && this.colorKeyFn) {
@@ -1693,7 +1740,7 @@ class MagikTextEditor {
         return allCommented ? l.replace(/^(\s*)#\s?/, "$1") : l.replace(/^(\s*)/, `$1# `);
       })
       .join("\n");
-    ta.setRangeText(next, ls, le, "end");
+    this.replaceRange(next, ls, le);
     ta.selectionStart = ls;
     ta.selectionEnd = ls + next.length;
     this.commit();
@@ -1704,24 +1751,17 @@ class MagikTextEditor {
     const v = ta.value;
     const s = ta.selectionStart;
     const e = ta.selectionEnd;
-    const before = v.slice(0, s);
     const sel = v.slice(s, e);
-    const after = v.slice(e);
-    let nv;
     let ns;
-    let ne;
-    if (before.endsWith("/*") && after.startsWith("*/")) {
-      nv = before.slice(0, -2) + sel + after.slice(2);
-      ns = Math.max(0, s - 2);
-      ne = Math.max(0, e - 2);
+    if (v.slice(0, s).endsWith("/*") && v.slice(e).startsWith("*/")) {
+      this.replaceRange(sel, s - 2, e + 2);
+      ns = s - 2;
     } else {
-      nv = before + "/*" + sel + "*/" + after;
+      this.replaceRange(`/*${sel}*/`, s, e);
       ns = s + 2;
-      ne = e + 2;
     }
-    ta.value = nv;
     ta.selectionStart = ns;
-    ta.selectionEnd = ne;
+    ta.selectionEnd = ns + sel.length;
     this.commit();
   }
 
@@ -1732,11 +1772,11 @@ class MagikTextEditor {
     const e = ta.selectionEnd;
     if (s === e) {
       if (forward) {
-        ta.setRangeText(INDENT, s, e, "end");
+        this.replaceRange(INDENT, s, e);
       } else {
         const before = v.slice(0, s);
         const trailing = before.match(/ {1,2}$|\t$/);
-        if (trailing) ta.setRangeText("", s - trailing[0].length, s, "end");
+        if (trailing) this.replaceRange("", s - trailing[0].length, s);
       }
       this.commit();
       return;
@@ -1748,7 +1788,7 @@ class MagikTextEditor {
     const next = lines
       .map((l) => (forward ? INDENT + l : l.replace(/^(?: {1,2}|\t)/, "")))
       .join("\n");
-    ta.setRangeText(next, ls, le, "end");
+    this.replaceRange(next, ls, le);
     ta.selectionStart = ls;
     ta.selectionEnd = ls + next.length;
     this.commit();
@@ -1761,9 +1801,53 @@ class MagikTextEditor {
     const e = ta.selectionEnd;
     const ls = this.lineStartIndex(s);
     const indent = (v.slice(ls, s).match(/^[ \t]*/) || [""])[0];
-    ta.setRangeText("\n" + indent, s, e, "end");
+    this.replaceRange("\n" + indent, s, e);
     this.commit();
   }
+}
+
+// Panel styles are saved in node.properties, so they travel with the workflow
+// and with copies of the node instead of being keyed by node ID in the browser.
+const STYLE_PROPERTY = "magik_styles";
+
+// Workflows saved before STYLE_PROPERTY kept each setting in localStorage.
+function readLegacyStyle(editor) {
+  editor.loadFontSize();
+  editor.loadHeight();
+  editor.loadAlign();
+  editor.loadFontColor();
+  editor.loadSpellcheck();
+}
+
+function registerStyle(node, name, editor) {
+  if (!node.magikStyleEditors) {
+    node.magikStyleEditors = new Map();
+    const snapshot = () =>
+      Object.fromEntries([...node.magikStyleEditors].map(([key, ed]) => [key, ed.getStyle()]));
+
+    const onSerialize = node.onSerialize;
+    node.onSerialize = function (data, ...args) {
+      const result = onSerialize?.call(this, data, ...args);
+      this.properties ??= {};
+      this.properties[STYLE_PROPERTY] = snapshot();
+      if (data) data.properties = { ...data.properties, [STYLE_PROPERTY]: snapshot() };
+      return result;
+    };
+
+    // Runs only for nodes restored from saved data, once the ID and properties
+    // are set. A newly added node keeps the defaults.
+    const onConfigure = node.onConfigure;
+    node.onConfigure = function (...args) {
+      const saved = this.properties?.[STYLE_PROPERTY];
+      for (const [key, ed] of this.magikStyleEditors) {
+        if (saved) ed.applyStyle(saved[key]);
+        else readLegacyStyle(ed);
+        ed.onHeightChanged?.();
+      }
+      return onConfigure?.apply(this, args);
+    };
+  }
+  node.magikStyleEditors.set(name, editor);
 }
 
 function upgradeWidget(widget, name) {
@@ -1812,27 +1896,7 @@ function upgradeWidget(widget, name) {
       node.setDirtyCanvas(true, true);
       node.graph?.change?.();
     };
-    const loadPrefs = () => {
-      editor.loadFontSize();
-      editor.loadHeight();
-      editor.loadAlign();
-      editor.loadFontColor();
-      editor.loadSpellcheck();
-      if (editor.onHeightChanged) editor.onHeightChanged();
-    };
-    if (node) {
-      if (node.graph) {
-        loadPrefs();
-      } else {
-        const prevOnAdded = node.onAdded;
-        node.onAdded = function (...args) {
-          const r = prevOnAdded?.apply(this, args);
-          loadPrefs();
-          return r;
-        };
-      }
-    }
-
+    if (node) registerStyle(node, name, editor);
     const origOnRemove = widget.onRemove?.bind(widget);
     widget.onRemove = () => {
       if (editor.activeBadgeDrag) editor.activeBadgeDrag.cancel();

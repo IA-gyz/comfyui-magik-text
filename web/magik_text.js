@@ -132,7 +132,6 @@ app.registerExtension({
       // The pure helper falls back to widget.value and contains expansion errors.
       installTextWidgetSerializer(widget, editor, processDynamicPrompt, {
         name,
-        nodeId: node.id,
         onWarning: warnRawPrompt,
       });
     }

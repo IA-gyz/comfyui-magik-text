@@ -139,9 +139,9 @@ check("mid-line # option kept verbatim (backend keeps it too)", () => {
   const seen = sampleSet("{a|b# note}", 200);
   assert.deepEqual(seen, ["a", "b# note"]);
 });
-check("multi-line option with comment line kept", () => {
+check("commented line inside a multi-line option is removed", () => {
   const seen = sampleSet("{a|b\n# note\nc}", 200);
-  assert.deepEqual(seen, ["a", "b\n# note\nc"]);
+  assert.deepEqual(seen, ["a", "b\n\nc"]);
 });
 check("genuine empty option kept for core parity", () => {
   const seen = sampleSet("{a|}", 400);
@@ -178,6 +178,31 @@ check("genuine empty nested options remain supported", () => {
 check("pathological choice nesting fails with a bounded error", () => {
   const deep = "{a|".repeat(100) + "x" + "}".repeat(100);
   assert.throws(() => processDynamicPrompt(deep), /nesting|work limit/);
+});
+
+check("a commented # line cannot open, close, split or unterminate anything", () => {
+  const cases = {
+    "# see /*\ncat, dog": ["cat, dog"],
+    "# maybe {red\nblue sky} day": ["blue sky} day"],
+    "# a } b\n{x|y}": ["x", "y"],
+    "{\n# was |old\nnew\n}": ["new"],
+    "/* note */ # kept": ["# kept"],
+    "a /*\n*/# kept": ["a # kept"],
+    "// note /*\nkept": ["kept"],
+    "{a|// note /*\n}": ["a"],
+  };
+  for (const [input, allowed] of Object.entries(cases)) {
+    for (let k = 0; k < 100; k++) {
+      const out = stripComments(processDynamicPrompt(input)).trim();
+      assert.ok(allowed.includes(out), `${JSON.stringify(input)} -> ${JSON.stringify(out)}`);
+    }
+  }
+});
+
+check("removing a comment cannot create a new one", () => {
+  for (const input of ["*//*\t/*/*/*", "*//**/*/ a", "a //* x */* b"]) {
+    assert.equal(stripComments(processDynamicPrompt(input)), stripComments(input), JSON.stringify(input));
+  }
 });
 
 console.log(`\n${passed} tests passed`);

@@ -87,6 +87,7 @@ function makeNode({ count = 3, rawLinks = "[]", size = [300, 400], computed = [2
   ];
   const target = {
     id: 99,
+    isSubgraphNode: () => false,
     inputs: Array.from({ length: 5 }, (_, i) => ({ name: `in${i}`, link: null })),
   };
   const node = {
@@ -118,7 +119,12 @@ function makeNode({ count = 3, rawLinks = "[]", size = [300, 400], computed = [2
     expandToFitContent() {
       if (this.growOnAdd) this.setSize([this.size[0], 900]);
     },
+    failAddAfter: null,
     addOutput(name, type, extra) {
+      if (this.failAddAfter !== null && this.failAddAfter-- === 0) {
+        this.failAddAfter = null;
+        return null;
+      }
       this.addCalls.push(name);
       const out = { name, type, label: extra?.label, slot_index: this.outputs.length };
       this.outputs.push(out);
@@ -324,14 +330,7 @@ check("concat wires survive by pair with requested IDs and close is blocked", ()
   const surviving = remaining.find((link) => link.id === 2);
   assert.equal(surviving.origin_slot, 3);
   assert.equal(target.inputs[1].link, 2);
-  assert.ok(
-    node.connectCalls.some((call) => call.slot === 3 && call.options?.requestedId === 2),
-    "surviving concat wire was not requested with its original ID"
-  );
-  assert.ok(
-    node.connectCalls.some((call) => call.slot === 0 && call.options?.requestedId === 3),
-    "retained panel wire was not restored"
-  );
+  assert.equal(node.connectCalls.length, 0, "surviving wires must not be reconnected");
 });
 
 check("same concat name with a different pair does not inherit a wire", () => {
@@ -471,17 +470,8 @@ check("fixed concat slots 10/11 retain ordered identity, IDs, and raw links", ()
   assert.equal(restored[42].target_slot, 1);
   assert.equal(target.inputs[0].link, 41);
   assert.equal(target.inputs[1].link, 42);
-  assert.ok(
-    node.connectCalls.some(
-      (call) => call.slot === 3 && call.targetSlot === 0 && call.options?.requestedId === 41
-    )
-  );
-  assert.ok(
-    node.connectCalls.some(
-      (call) => call.slot === 4 && call.targetSlot === 1 && call.options?.requestedId === 42
-    )
-  );
   assert.deepEqual(node.size, size);
+  assert.equal(node.connectCalls.length, 0, "surviving wires must not be reconnected");
 });
 
 check("invalid and hidden fixed wires abort without any mutation", () => {
@@ -608,40 +598,29 @@ check("close blocks named and floating input links without mutation", () => {
   }
 });
 
-check("reroute, subgraph, and missing targets abort before rebuild or save", () => {
-  for (const kind of ["reroute", "subgraph", "missing"]) {
+check("wires on surviving outputs never block a change, whatever their target", () => {
+  const cases = {
+    reroute: (n, wire) => (wire.parentId = 0),
+    rerouteIdCollision: (n) => (n.graph.reroutes = new Map([[99, {}]])),
+    missingTarget: (n, wire) => (wire.target_id = -20),
+    occupiedInput: (n) => (n.graph.getNodeById(99).inputs[0].link = 999),
+    namedSlot: (n, wire) => (wire.target_slot = "0"),
+    selfTarget: (n, wire) => (wire.target_id = n.id),
+    targetFloating: (n) =>
+      (n.graph.floatingLinks = new Map([[1, { id: 1, origin_id: 99, origin_slot: 0, target_id: n.id, target_slot: 1 }]])),
+  };
+  for (const [kind, tweak] of Object.entries(cases)) {
     const node = makeNode({ count: 2, rawLinks: "[[0,1]]" });
     const controls = setup(node);
-    const target = {
-      id: kind === "reroute" ? 100 : kind === "subgraph" ? 101 : 102,
-      type: kind === "reroute" ? "Reroute" : kind === "subgraph" ? "Subgraph" : "Other.Node",
-      isSubgraph: kind === "subgraph",
-      inputs: [{ name: "in", link: null }],
-    };
-    const originalGet = node.graph.getNodeById;
-    if (kind !== "missing") {
-      node.graph.getNodeById = (id) =>
-        String(id) === String(target.id) ? target : originalGet(id);
-    }
-    putWire(node, 61, 2, 0, target);
+    const wire = putWire(node, 61, 2, 0);
+    tweak(node, wire);
+    const expected = { ...wire, origin_slot: 3 };
+    clearMutationCalls(node);
     countWidget(node).value = 3;
     linksWidget(node).value = "[[0,1],[1,2]]";
-    clearMutationCalls(node);
-    const before = {
-      raw: linksWidget(node).value,
-      count: countWidget(node).value,
-      outputs: node.outputs.map((output) => output.name),
-      links: JSON.stringify(node.graph.links),
-    };
-
-    assert.equal(controls.sync({ preserveSize: true }), false, kind);
-    assert.equal(linksWidget(node).value, before.raw);
-    assert.equal(countWidget(node).value, before.count);
-    assert.deepEqual(node.outputs.map((output) => output.name), before.outputs);
-    assert.equal(JSON.stringify(node.graph.links), before.links);
-    assert.equal(node.disconnectCalls.length, 0, kind);
-    assert.equal(node.removeCalls.length, 0, kind);
-    assert.equal(node.addCalls.length, 0, kind);
+    assert.equal(controls.sync({ preserveSize: true }), true, kind);
+    assert.deepEqual(node.graph.links[61], expected, kind);
+    assert.equal(node.disconnectCalls.length + node.connectCalls.length, 0, kind);
   }
 });
 
@@ -663,16 +642,7 @@ check("ordinary direct links rebuild with requested IDs and target slots", () =>
   assert.equal(restored[71].target_slot, 0);
   assert.equal(restored[72].origin_slot, 3);
   assert.equal(restored[72].target_slot, 1);
-  assert.ok(
-    node.connectCalls.some(
-      (call) => call.slot === 0 && call.targetSlot === 0 && call.options?.requestedId === 71
-    )
-  );
-  assert.ok(
-    node.connectCalls.some(
-      (call) => call.slot === 3 && call.targetSlot === 1 && call.options?.requestedId === 72
-    )
-  );
+  assert.equal(node.connectCalls.length, 0, "surviving wires must not be reconnected");
 });
 
 check("named target slots survive direct rebuild", () => {
@@ -691,50 +661,25 @@ check("named target slots survive direct rebuild", () => {
   assert.equal(restored.origin_slot, 3);
   assert.equal(restored.target_slot, "named-input");
   assert.equal(target.inputs[0].link, 141);
-  assert.ok(node.connectCalls.some((call) => call.slot === 3 && call.targetSlot === "named-input"));
+  assert.equal(node.connectCalls.length, 0, "surviving wires must not be reconnected");
 });
 
-check("unsafe wires reject every structural edit and count callback atomically", () => {
+check("edits that would remove a wired output are rejected atomically", () => {
   const node = makeNode({ count: 3, rawLinks: "[[0,1]]" });
   const controls = setup(node);
-  controls.widgets.forEach((widget, i) => {
-    widget.value = `panel-${i}`;
-  });
-  node.graph.floatingLinks = new Map([
-    [1, { id: 1, origin_id: node.id, origin_slot: 0, target_id: null, target_slot: null }],
-  ]);
+  node.graph.floatingLinks = new Map(
+    [2, 3].map((slot) => [slot, { id: slot, origin_id: node.id, origin_slot: slot, target_id: null, target_slot: null }])
+  );
   clearMutationCalls(node);
-  const before = {
-    count: countWidget(node).value,
-    raw: linksWidget(node).value,
-    texts: controls.widgets.map((widget) => widget.value),
-    labels: node.outputs.map((output) => output.label),
-    links: JSON.stringify(node.graph.links),
-  };
-  const assertUnchanged = () => {
-    assert.equal(countWidget(node).value, before.count);
-    assert.equal(linksWidget(node).value, before.raw);
-    assert.deepEqual(controls.widgets.map((widget) => widget.value), before.texts);
-    assert.deepEqual(node.outputs.map((output) => output.label), before.labels);
-    assert.equal(JSON.stringify(node.graph.links), before.links);
-    assert.equal(node.disconnectCalls.length, 0);
-    assert.equal(node.removeCalls.length, 0);
-    assert.equal(node.addCalls.length, 0);
-  };
+  const state = () =>
+    JSON.stringify([countWidget(node).value, linksWidget(node).value, node.outputs.map((o) => o.label)]);
+  const before = state();
 
-  assert.equal(controls.addLink(0, 2), false);
-  assertUnchanged();
-  assert.equal(controls.removeLink(0, 1), false);
-  assertUnchanged();
   assert.equal(controls.setCount(2), false);
-  assertUnchanged();
-  assert.equal(controls.duplicatePanel(0), false);
-  assertUnchanged();
   assert.equal(controls.closePanel(0), false);
-  assertUnchanged();
-  countWidget(node).value = 2;
-  countWidget(node).callback(2);
-  assertUnchanged();
+  assert.equal(state(), before);
+  assert.equal(node.disconnectCalls.length + node.removeCalls.length + node.addCalls.length, 0);
+  assert.equal(controls.removeLink(0, 1), true, "unlinking deliberately drops that concat wire");
 });
 
 check("inactive pairs are filtered before dedupe and cap without rewriting raw data", () => {
@@ -745,35 +690,6 @@ check("inactive pairs are filtered before dedupe and cap without rewriting raw d
   assert.equal(linksWidget(node).value, raw);
 });
 
-check("requested-ID collisions and occupied targets abort before disconnect", () => {
-  for (const mode of ["collision", "occupied"]) {
-    const node = makeNode({ count: 2, rawLinks: "[[0,1]]" });
-    const controls = setup(node);
-    const target = node.graph.getNodeById(99);
-    putWire(node, 111, 2, 0, target);
-    if (mode === "collision") {
-      node.graph.links.alias = {
-        id: 111,
-        origin_id: 99,
-        origin_slot: 0,
-        target_id: 99,
-        target_slot: 2,
-      };
-    } else {
-      target.inputs[0].link = 999;
-    }
-    countWidget(node).value = 3;
-    linksWidget(node).value = "[[0,1],[1,2]]";
-    clearMutationCalls(node);
-    const before = JSON.stringify(node.graph.links);
-
-    assert.equal(controls.sync({ preserveSize: true }), false, mode);
-    assert.equal(JSON.stringify(node.graph.links), before);
-    assert.equal(node.disconnectCalls.length, 0);
-    assert.equal(node.removeCalls.length, 0);
-    assert.equal(node.addCalls.length, 0);
-  }
-});
 
 check("successful close shifts values and preserves an earlier direct wire", () => {
   const node = makeNode({ count: 3, rawLinks: "[[0,2]]" });
@@ -797,11 +713,7 @@ check("successful close shifts values and preserves an earlier direct wire", () 
   const restored = Object.values(node.graph.links).find((link) => link.id === 131);
   assert.equal(restored.origin_slot, 0);
   assert.equal(restored.target_slot, 0);
-  assert.ok(
-    node.connectCalls.some(
-      (call) => call.slot === 0 && call.targetSlot === 0 && call.options?.requestedId === 131
-    )
-  );
+  assert.equal(node.connectCalls.length, 0, "surviving wires must not be reconnected");
 });
 
 check("successful duplicate copies the new panel without rewriting raw links", () => {
@@ -864,134 +776,36 @@ check("count shrink rejects a connected removed panel without mutation", () => {
   assert.equal(node.addCalls.length, 0);
 });
 
-check("failed reconnect rolls back through core APIs", () => {
+check("a failed insert removes the outputs already added", () => {
   const node = makeNode({ count: 2, rawLinks: "[[0,1]]" });
   const controls = setup(node);
-  const target = node.graph.getNodeById(99);
-  putWire(node, 81, 2, 0, target);
+  putWire(node, 81, 2, 0);
   countWidget(node).value = 3;
   linksWidget(node).value = "[[0,1],[1,2]]";
-  const before = {
-    raw: linksWidget(node).value,
-    count: countWidget(node).value,
-    outputs: node.outputs.map((output) => [output.name, output.label]),
-    links: JSON.stringify(node.graph.links),
-    input: target.inputs[0].link,
-  };
-  node.failNextConnect = true;
+  const state = () =>
+    JSON.stringify([node.outputs.map((o) => [o.name, o.label]), node.graph.links, linksWidget(node).value]);
+  const before = state();
+  node.failAddAfter = 1; // text3 is added, concat2 fails
 
   assert.equal(controls.sync({ preserveSize: true }), false);
-  assert.equal(linksWidget(node).value, before.raw);
-  assert.equal(countWidget(node).value, before.count);
-  assert.deepEqual(node.outputs.map((output) => [output.name, output.label]), before.outputs);
-  assert.equal(JSON.stringify(node.graph.links), before.links);
-  assert.equal(target.inputs[0].link, before.input);
-  assert.equal(node.failNextConnect, false);
-  assert.ok(
-    node.connectCalls.some((call) => call.slot === 2 && call.options?.requestedId === 81),
-    "the prior wire was not restored through core connect"
-  );
+  assert.equal(state(), before);
 });
 
-check("parentId-only wires are treated as rerouted without mutation", () => {
-  const node = makeNode({ count: 2, rawLinks: "[[0,1]]" });
+check("a failed insert reconnects a wire that was deliberately dropped", () => {
+  const node = makeNode({ count: 3, rawLinks: "[[0,1]]" });
   const controls = setup(node);
-  const target = node.graph.getNodeById(99);
-  const wire = putWire(node, 141, 2, 0, target);
-  wire.parentId = 0;
-  countWidget(node).value = 3;
-  linksWidget(node).value = "[[0,1],[1,2]]";
-  clearMutationCalls(node);
-  const before = {
-    raw: linksWidget(node).value,
-    outputs: node.outputs.map((output) => output.name),
-    links: JSON.stringify(node.graph.links),
-  };
-  const warningStart = warnings.length;
+  putWire(node, 82, 3, 0);
+  linksWidget(node).value = "[[0,2]]";
+  node.failAddAfter = 0;
 
-  assert.equal(controls.sync({ preserveSize: true }), false);
-  assert.equal(linksWidget(node).value, before.raw);
-  assert.deepEqual(node.outputs.map((output) => output.name), before.outputs);
-  assert.equal(JSON.stringify(node.graph.links), before.links);
-  assert.equal(node.disconnectCalls.length, 0);
-  assert.equal(node.removeCalls.length, 0);
-  assert.equal(node.addCalls.length, 0);
-  assert.ok(warnings.slice(warningStart).some((args) => String(args[0]).includes("rerouted")));
+  assert.equal(controls.sync(), false);
+  assert.equal(node.graph.links[82]?.origin_slot, 3);
+  assert.equal(node.graph.getNodeById(99).inputs[0].link, 82);
+  assert.equal(node.outputs[3].label, "text + text2");
 });
 
-check("target-side floating residue blocks rebuild", () => {
-  for (const mode of ["floating", "reroute"]) {
-    const node = makeNode({ count: 2, rawLinks: "[[0,1]]" });
-    const controls = setup(node);
-    const floating = {
-      id: 1,
-      origin_id: 99,
-      origin_slot: 0,
-      target_id: node.id,
-      target_slot: 1,
-    };
-    if (mode === "reroute") floating.parentId = 0;
-    node.graph.floatingLinks = new Map([[1, floating]]);
-    countWidget(node).value = 3;
-    linksWidget(node).value = "[[0,1],[1,2]]";
-    clearMutationCalls(node);
-    const before = {
-      raw: linksWidget(node).value,
-      outputs: node.outputs.map((output) => output.name),
-      links: JSON.stringify(node.graph.links),
-    };
-    const warningStart = warnings.length;
 
-    assert.equal(controls.sync({ preserveSize: true }), false, mode);
-    assert.equal(linksWidget(node).value, before.raw);
-    assert.deepEqual(node.outputs.map((output) => output.name), before.outputs);
-    assert.equal(JSON.stringify(node.graph.links), before.links);
-    assert.equal(node.disconnectCalls.length, 0);
-    assert.equal(node.removeCalls.length, 0);
-    assert.equal(node.addCalls.length, 0);
-    const expected = mode === "reroute" ? "rerouted" : "floating";
-    assert.ok(warnings.slice(warningStart).some((args) => String(args[0]).includes(expected)));
-  }
-});
 
-check("numeric-string target slots and self-target wires abort without mutation", () => {
-  for (const mode of ["numeric-string", "self"]) {
-    const node = makeNode({ count: 2, rawLinks: "[[0,1]]" });
-    const controls = setup(node);
-    const target = node.graph.getNodeById(99);
-    let wireTarget = target;
-    let targetSlot = "0";
-    if (mode === "self") {
-      node.inputs = [{ name: "self-input", link: null }];
-      wireTarget = node;
-      targetSlot = "self-input";
-    } else {
-      target.inputs[0].name = "in0";
-    }
-    putWire(node, 161, 2, targetSlot, wireTarget);
-    countWidget(node).value = 3;
-    linksWidget(node).value = "[[0,1],[1,2]]";
-    clearMutationCalls(node);
-    const before = {
-      raw: linksWidget(node).value,
-      count: countWidget(node).value,
-      outputs: node.outputs.map((output) => output.name),
-      links: JSON.stringify(node.graph.links),
-    };
-    const warningStart = warnings.length;
-
-    assert.equal(controls.sync({ preserveSize: true }), false, mode);
-    assert.equal(linksWidget(node).value, before.raw);
-    assert.equal(countWidget(node).value, before.count);
-    assert.deepEqual(node.outputs.map((output) => output.name), before.outputs);
-    assert.equal(JSON.stringify(node.graph.links), before.links);
-    assert.equal(node.disconnectCalls.length, 0);
-    assert.equal(node.removeCalls.length, 0);
-    assert.equal(node.addCalls.length, 0);
-    const expected = mode === "self" ? "self-target" : "missing or invalid target input";
-    assert.ok(warnings.slice(warningStart).some((args) => String(args[0]).includes(expected)));
-  }
-});
 
 check("close ignores unrelated numeric inputs when no panel input slot exists", () => {
   const node = makeNode({ count: 3, rawLinks: "[[0,1]]" });
@@ -1029,7 +843,7 @@ check("failed duplicate never persists the copied font size", () => {
       editor.fontSize = value;
     };
   });
-  node.failNextConnect = true;
+  node.failAddAfter = 0;
   clearMutationCalls(node);
   const beforeCount = countWidget(node).value;
 
@@ -1164,6 +978,156 @@ check("malformed wrapper exits preserve wires for later edits", () => {
     assert.equal(node.removeCalls.length, 0, mode);
     assert.equal(node.addCalls.length, 0, mode);
   }
+});
+
+// Mimics a workflow load: creation sync with one panel, then LiteGraph restores the saved state.
+function loadSaved({ titles = ["alice", "bob", "carol"], rawLinks = "[[0,1]]", tweak } = {}) {
+  const node = makeNode({ count: 1 });
+  const controls = setup(node);
+  countWidget(node).value = 3;
+  linksWidget(node).value = rawLinks;
+  let pairs = [];
+  try {
+    pairs = JSON.parse(rawLinks);
+  } catch {}
+  node.outputs = [
+    ...titles.map((t, i) => ({ name: PANEL_NAMES[i], label: `${i + 1}-${t}`, type: "STRING" })),
+    ...pairs.map((pair, k) => ({
+      name: k ? `concat${k + 1}` : "concat",
+      label: pair.map((i) => titles[i]).join(" + "),
+      type: "STRING",
+    })),
+  ];
+  putWire(node, 301, 0, 0);
+  tweak?.(node, node.graph.getNodeById(99));
+  clearMutationCalls(node);
+  const result = controls.sync({ preserveSize: true });
+  return { node, controls, result };
+}
+const visiblePanels = (controls) => controls.widgets.filter((w) => !w.hidden).length;
+const titlesOf = (controls) => Array.from({ length: 3 }, (_, i) => controls.editors[i].currentTitle);
+const untouched = (node) =>
+  assert.equal(node.disconnectCalls.length + node.removeCalls.length + node.addCalls.length + node.connectCalls.length, 0);
+
+check("matching outputs load without rewiring, whatever the wires look like", () => {
+  const cases = {
+    subgraphNode: { tweak: (n, t) => (t.isSubgraphNode = () => true) },
+    reroute: { tweak: (n) => (n.graph.links[301].parentId = 1) },
+    rerouteIdCollision: { tweak: (n) => (n.graph.reroutes = new Map([[99, {}]])) },
+    boundaryTarget: { tweak: (n) => (n.graph.links[301].target_id = -20) },
+    targetNotReady: { tweak: (n, t) => (t.inputs = []) },
+    sameLabels: { titles: ["a", "b", "b"], rawLinks: "[[0,1],[0,2]]" },
+  };
+  for (const [kind, options] of Object.entries(cases)) {
+    const { node, controls, result } = loadSaved(options);
+    assert.equal(result, true, kind);
+    assert.equal(visiblePanels(controls), 3, kind);
+    assert.deepEqual(titlesOf(controls), options.titles ?? ["alice", "bob", "carol"], kind);
+    assert.equal(plainLinks(controls).length, options.rawLinks ? 2 : 1, kind);
+    untouched(node);
+  }
+});
+
+check("an unsafe rebuild on load still shows saved panels, titles and links", () => {
+  const { node, controls, result } = loadSaved({
+    tweak: (n) => {
+      // a wired fourth panel output that the saved count of 3 would remove
+      n.outputs.push({ name: "text4", label: "4-dan", type: "STRING" });
+      putWire(n, 302, 4, 1);
+    },
+  });
+  assert.equal(result, false);
+  assert.equal(visiblePanels(controls), 3);
+  assert.deepEqual(titlesOf(controls), ["alice", "bob", "carol"]);
+  assert.deepEqual(plainLinks(controls), [[0, 1]]);
+  untouched(node);
+
+  node.graph.links = {};
+  assert.equal(controls.addLink(1, 2), true);
+  assert.equal(linksWidget(node).value, "[[0,1],[1,2]]");
+  assert.equal(node.outputs[0].label, "1-alice");
+});
+
+check("malformed links on load still show saved panels and titles", () => {
+  const { node, controls, result } = loadSaved({ rawLinks: "not json" });
+  assert.equal(result, false);
+  assert.equal(visiblePanels(controls), 3);
+  assert.deepEqual(titlesOf(controls), ["alice", "bob", "carol"]);
+  assert.equal(linksWidget(node).value, "not json");
+  untouched(node);
+});
+
+// Editors that can report and apply a whole style, like the real ones.
+function styled(node) {
+  const controls = setup(node);
+  controls.editors.forEach((editor) => {
+    editor.style = {};
+    editor.getStyle = () => ({ ...editor.style });
+    editor.applyStyle = (style) => (editor.style = { ...style });
+  });
+  return controls;
+}
+const stylesOf = (controls, count) =>
+  Array.from({ length: count }, (_, i) => controls.editors[i].style.color ?? "-").join(",");
+
+check("panel styles move with their text on close and are copied on duplicate", () => {
+  const node = makeNode({ count: 3 });
+  const controls = styled(node);
+  ["red", "green", "blue"].forEach((color, i) => controls.editors[i].applyStyle({ color }));
+
+  assert.equal(controls.closePanel(0), true);
+  assert.equal(stylesOf(controls, 3), "green,blue,-");
+  assert.equal(controls.duplicatePanel(0), true);
+  assert.equal(stylesOf(controls, 3), "green,blue,green");
+});
+
+check("a failed duplicate restores the styles of the slot it was writing to", () => {
+  const node = makeNode({ count: 2 });
+  const controls = styled(node);
+  controls.editors[0].applyStyle({ color: "red" });
+  controls.editors[2].applyStyle({ color: "old" });
+  node.failAddAfter = 0;
+
+  assert.equal(controls.duplicatePanel(0), false);
+  assert.equal(stylesOf(controls, 3), "red,-,old");
+});
+
+check("closing a panel moves later wires with their text", () => {
+  const node = makeNode({ count: 3, rawLinks: "[[1,2]]" });
+  const controls = setup(node);
+  putWire(node, 401, 1, 0); // panel 2
+  putWire(node, 402, 2, 1); // panel 3
+  putWire(node, 403, 3, 2); // concat of 2 and 3
+  clearMutationCalls(node);
+
+  assert.equal(controls.closePanel(0), true);
+  assert.deepEqual([401, 402, 403].map((id) => node.graph.links[id].origin_slot), [0, 1, 2]);
+  assert.deepEqual(plainLinks(controls), [[0, 1]]);
+  assert.equal(node.connectCalls.length, 0);
+});
+
+check("closing is refused only when it would delete a wire", () => {
+  for (const [slot, panel] of [[0, 0], [2, 0]]) {
+    const node = makeNode({ count: 2, rawLinks: "[[0,1]]" });
+    const controls = setup(node);
+    putWire(node, 404, slot, 0);
+    assert.equal(controls.closePanel(panel), false, `slot ${slot}`);
+    assert.equal(node.outputs.length, 3);
+  }
+});
+
+check("duplicates get distinct titles", () => {
+  const node = makeNode({ count: 1 });
+  const controls = setup(node);
+  node.outputs[0].label = "1-bob";
+  controls.sync({ preserveSize: true });
+
+  assert.equal(controls.duplicatePanel(0), true);
+  assert.equal(controls.duplicatePanel(0), true);
+  assert.deepEqual(
+    Array.from(node.outputs, (o) => o.label),
+    ["1-bob", "2-bob copy", "3-bob copy 2"]
+  );
 });
 
 console.log(`\n${passed} panel UI tests passed`);

@@ -17,10 +17,12 @@ and support for comments inside prompts.
   adjusts the panel's font size so the text fits the panel height without
   scrolling. `Anatomy` opens the prompt sorter for that panel (see
   [Anatomy](#anatomy-prompt-sorter)). Each panel has its own ✕ close button; closing a panel
-  removes it and its output (values of the panels above shift up). A panel
-  cannot be closed while its own output, or the output of any later panel (which would shift up), is connected. Each panel also has a ⧉ duplicate
-  button; duplicating adds a copy of the panel (text, wildcards, collapsed state,
-  title and font size) as a new panel after the last one, up to 10 panels. Each panel also has
+  removes it and its output (values of the panels after it shift up, and their
+  output wires move with them). A panel cannot be closed while its own output, or a
+  concat that uses it, is connected, or while the input of it or any later panel is
+  connected. Each panel also has a ⧉ duplicate
+  button; duplicating adds a copy of the panel (text, wildcards, collapsed state
+  and styles, with a distinct title) as a new panel after the last one, up to 10 panels. Each panel also has
   a colored badge button labeled with the panel's index (1, 2, …): press and drag
   from one panel's badge onto another panel to concatenate them — the node gains a
   new output, placed right after the last panel's output, labeled with the joined
@@ -37,7 +39,7 @@ and support for comments inside prompts.
   position (matching the index badges). Each panel has an editable title
   field (left of its toolbar); renaming it renames the panel's output, and the
   name is saved in the workflow. Closing a panel shifts the titles and values
-  of the panels above it up, so outputs keep matching their titles. The first
+  of the panels after it up, so outputs keep matching their titles. The first
   panel keeps the name `text`, so existing single-text workflows keep working
   unchanged. Panels beyond the current count output an empty string, and
   comments are stripped from every panel output like in the other nodes.
@@ -88,10 +90,12 @@ textarea. It provides:
   or press `Fit Panel` on the panel's title row to grow/shrink the panel to fit its text;
   `fit all` in the menu row does this for every panel at once. `Fit Text` on the title row
   instead sets the font size so the text best fits the current panel height with no scrolling).
-  Font size, alignment, color, height and spellcheck are stored in browser
-  localStorage under node-id/panel-name keys; they are not workflow properties
-  and do not follow panels or copy/paste. The word-wrap toggle is session-only.
-  The duplicate button copies font size only. There is also a per-node UI size setting
+  Font size, alignment, color, height and spellcheck are saved in the workflow
+  (the `magik_styles` node property), so they are copied with the node, move with
+  their text when a panel is closed, and are copied by the duplicate button.
+  Workflows saved earlier fall back to the old browser localStorage values until
+  saved again. The word-wrap toggle is session-only.
+  There is also a per-node UI size setting
   (the `ui` slider in the menu row at the top of each node, stepping through
   75% / 85% / 100% / 115% / 130% / 150% / 175% / 200% / 300% / 400% / … / 1000%;
   the new size is applied when the slider is released — while dragging, only the
@@ -114,9 +118,9 @@ textarea. It provides:
   in the browser's local storage.
 - **wildcards toggle** (`wild` button in each panel's toolbar, on by default):
   when on, the pack expands nested `{a|b|c}` choices and escapes at queue time,
-  strips block comments and line-start `//` comments, and preserves URLs and
-  mid-line `//`. `#` and block comments are also stripped by backend output
-  processing. When off, the widget value bypasses choice expansion; backend
+  strips block comments, `#` line comments and line-start `//` comments, and
+  preserves URLs and mid-line `//`. `#` and block comments are also stripped by
+  backend output processing. When off, the widget value bypasses choice expansion; backend
   comment stripping still applies.
 - **panel title**: each panel has its own prominent title row (full-width, bold, larger
   font) just under its toolbar; renaming the title changes the **label** of the
@@ -184,6 +188,25 @@ starts a comment. The full text, comments included, is stored in the workflow,
 so you can keep commenting and uncommenting freely.
 
 ## Changelog
+
+### 1.1.0
+
+- **Workflow reload**: connected outputs no longer stop panels, titles and links
+  from being restored. Nothing is rewired when the saved outputs already match.
+- **Output updates**: only outputs that change are added or removed; surviving
+  wires, reroutes included, are left connected.
+- **Closing a panel**: wires on later outputs now move with their text.
+- **Panel styles** are saved in the workflow and move or copy with their panel.
+- **Duplicate** gives the new panel a distinct title and copies its styles.
+- **Wildcards**: commented `#` lines no longer affect braces or choices, and
+  removing a block comment can no longer create a new one.
+- **Undo**: Ctrl+Z works after Enter, Tab, comment toggles and card insertion.
+- **Warnings** appear as toasts, and report the correct node ID.
+- **Development**: added `package.json` (`npm install`, `npm test`).
+
+### Earlier
+
+Some behavior described here has been replaced by 1.1.0.
 
 - **Duplicate copies the font size too**: the ⧉ button now also copies the
   origin panel's per-panel font size to the new panel (stored under the new
@@ -267,7 +290,8 @@ python -m unittest discover -s tests -v
 Run the JavaScript tests (Node 22.7 or newer) with:
 
 ```bash
-for t in tests/test_*.mjs; do node "$t"; done
+npm install   # once, for jsdom (used by two of the test files)
+npm test
 ```
 
 `tests/test_web.mjs` extracts `stripComments` from `web/magik_text_editor.js` and

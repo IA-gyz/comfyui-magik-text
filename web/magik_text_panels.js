@@ -2,6 +2,7 @@
 // (add/close/duplicate, concat links, wildcard + collapse widgets) on top of the
 // editor from magik_text_editor.js. Imported by magik_text.js (extension entry).
 
+import { app } from "../../scripts/app.js";
 import { makeUiScaleController, stripComments, upgradeWidget } from "./magik_text_editor.js";
 import { installTextWidgetSerializer } from "./magik_text_prompt.js";
 
@@ -39,7 +40,59 @@ function processDynamicPrompt(input) {
       throw new Error(`[magik-text] dynamic choice nesting exceeds ${MAX_DEPTH} levels`);
     }
   };
-  const source = input == null ? "" : String(input);
+  // The backend drops a whole line that starts with #, braces and pipes
+  // included. Swap each one for an empty block comment before parsing, so
+  // nothing inside it can open, close, split or unterminate anything. Line
+  // state follows comment_strip.py.
+  const maskHashLines = (s) => {
+    let out = "";
+    let lineStart = true; // only whitespace since the last newline
+    let optionStart = false; // only whitespace since a { or |
+    let depth = 0;
+    let onlyComments = true; // nothing but whitespace and /* */ on this line
+    let i = 0;
+    while (i < s.length) {
+      const c = s[i];
+      let end = i + 1;
+      if (lineStart && c === "#") {
+        while (end < s.length && s[end] !== "\n" && s[end] !== "\r") end++;
+        out += "/**/";
+        i = end;
+        continue;
+      }
+      // "/* a */ # b" is not a # line, so the backend keeps "# b". Mark it so
+      // an empty comment can be left in front after expansion.
+      if (c === "#" && !lineStart && onlyComments && depth === 0) out += "\u0000";
+      if (c === "/" && s[i + 1] === "*") {
+        const close = s.indexOf("*/", i + 2);
+        end = close === -1 ? s.length : close + 2;
+        for (const inner of s.slice(i, end)) {
+          if (inner === "\n" || inner === "\r") lineStart = onlyComments = true;
+          else if (inner !== " " && inner !== "\t") lineStart = false;
+        }
+        out += s.slice(i, end);
+        i = end;
+        continue;
+      }
+      if (c === "/" && s[i + 1] === "/" && (lineStart || optionStart)) {
+        // a // comment may mention /* without opening a block
+        while (end < s.length && !"\n\r".includes(s[end]) && !(depth > 0 && "|}".includes(s[end]))) end++;
+      } else if (c === "\\" && i + 1 < s.length && !"\n\r".includes(s[i + 1])) {
+        end = i + 2;
+      }
+      out += s.slice(i, end);
+      if (c === "{") depth++;
+      else if (c === "}" && depth > 0) depth--;
+      if (c === "\n" || c === "\r") lineStart = onlyComments = true;
+      else if (c !== " " && c !== "\t") {
+        lineStart = onlyComments = false;
+        optionStart = c === "{" || (c === "|" && depth > 0);
+      }
+      i = end;
+    }
+    return out;
+  };
+  const source = maskHashLines(input == null ? "" : String(input));
   const isBlockStart = (s, i) => s[i] === "/" && s[i + 1] === "*";
   const blockEnd = (s, i) => {
     const end = s.indexOf("*/", i + 2);
@@ -62,9 +115,8 @@ function processDynamicPrompt(input) {
   };
 
   // Return raw option strings and the first index after the block. Block and
-  // line-start // comments are opaque to delimiter scanning. Hash comments are
-  // intentionally left opaque here: the existing renderer preserves them, and
-  // their liveness is handled by analyze() below.
+  // line-start // comments are opaque to delimiter scanning. Whole # lines are
+  // already masked; a # straight after { or | is judged by analyze() below.
   function parseChoiceBlock(s, start, depth) {
     checkDepth(depth);
     const options = [];
@@ -251,6 +303,8 @@ function processDynamicPrompt(input) {
       }
       if (isBlockStart(s, i)) {
         i = blockEnd(s, i);
+        // don't let the removal join "/" and "*" into a new comment
+        if (result.endsWith("/") && s[i] === "*") result += "/**/";
         continue;
       }
       if (c === "/" && s[i + 1] === "/" && isLineComment(s, i)) {
@@ -277,7 +331,7 @@ function processDynamicPrompt(input) {
     return result.replace(/\\([{}|])/g, "$1");
   }
 
-  return expand(source, 0);
+  return expand(source, 0).replace(/\u0000/g, "/**/");
 }
 
 function setPanelVisible(widget, visible, restoreType = "customtext") {
@@ -373,11 +427,22 @@ function setupPanelsNode(node) {
   const saveLinks = (value = links) => {
     if (linksWidget) linksWidget.value = JSON.stringify(value);
   };
+  // A toast doesn't freeze the page; alert is only for builds without one.
+  const notify = (message) => {
+    try {
+      const toast = app.extensionManager?.toast;
+      if (typeof toast?.add === "function") {
+        toast.add({ severity: "warn", summary: "Magik Text", detail: message, life: 8000 });
+        return;
+      }
+    } catch {}
+    try {
+      globalThis.alert?.(`[magik-text] ${message}`);
+    } catch {}
+  };
   const warnVisible = (message, error) => {
     console.warn(`[magik-text] ${message}`, error ?? "");
-    try {
-      if (typeof globalThis.alert === "function") globalThis.alert(`[magik-text] ${message}`);
-    } catch {}
+    notify(message);
   };
   const concatName = (k) => (k === 0 ? "concat" : `concat${k + 1}`);
   const fixedOutputNames = [
@@ -439,14 +504,11 @@ function setupPanelsNode(node) {
       },
       {
         name,
-        nodeId: node.id,
         onWarning: (err, context) => {
           const where = context.nodeId == null ? "" : ` (node ${context.nodeId})`;
           const message = `[magik-text] Dynamic prompt expansion failed for ${name}${where}; raw text was queued.`;
           console.warn(message, err);
-          try {
-            if (typeof globalThis.alert === "function") globalThis.alert(message);
-          } catch {}
+          notify(message.replace("[magik-text] ", ""));
         },
       }
     );
@@ -593,384 +655,134 @@ function setupPanelsNode(node) {
     return value && typeof value === "object" ? value.id ?? value.nodeId : value;
   };
   const linkTargetSlot = (link) => linkField(link, ["target_slot", "targetSlot", "destination_slot"]);
-  const resolveTargetNode = (link, targetId) => {
-    const embedded = linkField(link, ["targetNode", "target_node"]);
-    if (embedded && typeof embedded === "object") return embedded;
-    try {
-      return node.graph?.getNodeById?.(targetId) ?? null;
-    } catch {
-      return null;
-    }
-  };
-  const targetInputInfo = (targetNode, targetSlot) => {
-    const inputs = targetNode?.inputs ?? [];
-    let index = Number.isInteger(targetSlot) ? targetSlot : -1;
-    if (index < 0) {
-      index = inputs.findIndex((input) =>
-        input?.name === targetSlot || input?.widget?.name === targetSlot || input?.widgetName === targetSlot
-      );
-    }
-    return { input: inputs[index] ?? null, index: index >= 0 ? index : null };
-  };
-  const collectionHasId = (collection, id) => {
-    if (!collection || id == null) return false;
-    if (typeof collection.has === "function" && (collection.has(id) || collection.has(String(id)))) return true;
-    let found = false;
-    eachLink(collection, (value, key) => {
-      if (sameNodeId(key, id) || sameNodeId(value?.id ?? value, id)) found = true;
-    });
-    return found;
-  };
-  const isRerouteWire = (link, targetNode, targetId) => {
-    if (
-      link?.reroute === true ||
-      link?.isReroute === true ||
-      link?.reroute_id != null ||
-      link?.link?.reroute === true ||
-      link?.link?.isReroute === true
-    ) {
-      return true;
-    }
-    if (link?.parentId != null || link?.link?.parentId != null) return true;
-    const type = [targetNode?.type, targetNode?.comfyClass, targetNode?.constructor?.name]
-      .filter(Boolean)
-      .join(" ");
-    const named = String(targetNode?.name ?? "");
-    if (
-      targetNode?.isReroute ||
-      targetNode?.reroute ||
-      /\breroute\b/i.test(type) ||
-      /^reroute(?:node|output)?$/i.test(named)
-    ) {
-      return true;
-    }
-    if (collectionHasId(node.graph?.reroutes, targetId) || collectionHasId(node.graph?.rerouteNodes, targetId)) {
-      return true;
-    }
-    try {
-      if (node.graph?.getReroute?.(targetId)) return true;
-    } catch {}
-    return graphCanvases().some((canvas) => {
-      try {
-        return canvas?.getReroute?.(targetId) || collectionHasId(canvas?.reroutes, targetId);
-      } catch {
-        return false;
-      }
-    });
-  };
-  const isSubgraphWire = (targetNode, targetSlot) => {
-    if (!targetNode) return false;
-    const type = [targetNode.type, targetNode.comfyClass, targetNode.constructor?.name]
-      .filter(Boolean)
-      .join(" ");
-    const named = String(targetNode.name ?? "");
-    const output = Number.isInteger(targetSlot)
-      ? targetNode.outputs?.[targetSlot]
-      : Array.isArray(targetNode.outputs)
-        ? targetNode.outputs.find((output) => output?.name === targetSlot)
-        : null;
-    return !!(
-      targetNode.isSubgraph ||
-      targetNode.isSubgraphNode ||
-      targetNode.subgraph ||
-      targetNode.subgraphNode ||
-      targetNode.subgraphOutput ||
-      targetNode.isSubgraphOutput ||
-      /subgraph/i.test(type) ||
-      /^subgraph(?:node|output)?$/i.test(named) ||
-      output?.isSubgraphOutput ||
-      output?.subgraphOutput ||
-      output?.subgraph ||
-      /subgraph/i.test(String(output?.type ?? ""))
-    );
-  };
-  const snapshotOutgoing = (oldOutputs) => {
-    const graphLinks = node.graph?.links;
+  // Every wire leaving this node, including floating (reroute-only) ones.
+  const outgoingWires = () => {
     const wires = [];
-    const problems = [];
-    const seen = new Set();
-    const seenFallback = new Set();
     const add = (link, key) => {
-      if (!link || seen.has(link)) return;
-      const originId = linkOriginId(link);
-      if (!sameNodeId(originId, node.id)) return;
-      seen.add(link);
-      const oldSlot = linkOriginSlot(link);
-      const id = link?.id ?? key;
-      if (!Number.isInteger(oldSlot) || oldSlot < 0 || oldSlot >= oldOutputs.length) {
-        problems.push({ kind: "unmapped", wire: { id, oldSlot, link } });
-        return;
-      }
-      const targetId = linkTargetId(link) ?? link?.targetNode?.id;
-      const targetSlot = linkTargetSlot(link);
-      const targetNode = resolveTargetNode(link, targetId);
-      const wire = {
-        id,
-        link,
-        oldSlot,
-        targetId,
-        targetNode,
-        targetSlot,
-        rerouted: isRerouteWire(link, targetNode, targetId),
-        subgraph: isSubgraphWire(targetNode, targetSlot),
-      };
-      wires.push(wire);
-      if (targetNode === node || sameNodeId(targetId, node.id)) problems.push({ kind: "self", wire });
-      if (wire.rerouted) problems.push({ kind: "rerouted", wire });
-      if (targetId == null) problems.push({ kind: "floating", wire });
-      else if (!targetNode) problems.push({ kind: "missing", wire });
-      if (wire.subgraph) problems.push({ kind: "subgraph", wire });
-      if (!targetInputInfo(targetNode, targetSlot).input) {
-        problems.push({ kind: "target", wire });
+      if (link && sameNodeId(linkOriginId(link), node.id)) {
+        wires.push({ link, id: link.id ?? key, slot: linkOriginSlot(link) });
       }
     };
-    eachLink(graphLinks, (link, key) => add(link, link?.id ?? key));
-    // Older frontend versions expose only the deprecated output.links mirror.
-    // Use it as a fallback, never as a reason to rewrite graph link objects.
-    for (const old of oldOutputs) {
-      const refs = old.ref?.links;
-      if (!refs) continue;
-      for (const ref of refs) {
-        const fallbackKey = `${old.slot}:${String(ref)}`;
-        if (seenFallback.has(fallbackKey)) continue;
-        seenFallback.add(fallbackKey);
-        const link = typeof ref === "object" ? ref : graphLinks?.get?.(ref) ?? graphLinks?.[ref];
-        if (link) add(link, ref);
-      }
-    }
-    eachFloatingLink((link, key) => {
-      const originId = linkOriginId(link);
-      const targetId = linkTargetId(link);
-      const originRelated = sameNodeId(originId, node.id);
-      const targetRelated = sameNodeId(targetId, node.id);
-      if (!originRelated && !targetRelated) return;
-      const oldSlot = originRelated ? linkOriginSlot(link) : linkTargetSlot(link);
-      const targetNode = resolveTargetNode(link, targetId);
-      const wire = {
-        id: link?.id ?? key,
-        link,
-        oldSlot,
-        targetId,
-        targetNode,
-        targetSlot: linkTargetSlot(link),
-        floating: true,
-        rerouted: isRerouteWire(link, targetNode, targetId),
-      };
-      problems.push({ kind: wire.rerouted ? "rerouted" : "floating", wire });
-      if (!Number.isInteger(oldSlot) || oldSlot < 0 || oldSlot >= oldOutputs.length) {
-        problems.push({ kind: "unmapped", wire });
-      }
-    });
-    for (const old of oldOutputs) {
-      if (wires.some((wire) => wire.oldSlot === old.slot)) continue;
-      let connected = false;
-      try {
-        connected = !!node.isOutputConnected?.(old.slot);
-      } catch {}
-      if (connected || (old.ref?.links?.length ?? 0) > 0) {
-        problems.push({ kind: "unmapped", wire: { id: old.ref?.links?.[0], oldSlot: old.slot } });
-      }
-    }
-    return { wires, problems };
+    eachLink(node.graph?.links, add);
+    eachFloatingLink(add);
+    return wires;
   };
 
-  const preflightWires = (
-    snapshot,
-    oldToNew,
-    preserveSize,
-    fixedLayout,
-    willRebuild,
-    structuralEdit = false,
-    dropSlots = new Set()
-  ) => {
-    for (const problem of snapshot.problems) {
-      const wire = problem.wire;
-      const where = wire?.oldSlot == null ? "" : ` at output slot ${wire.oldSlot}`;
-      const id = wire?.id == null ? "" : ` (link ${String(wire.id)})`;
-      const reasons = {
-        floating: "floating outgoing wire",
-        rerouted: "rerouted outgoing wire",
-        missing: "missing target node",
-        subgraph: "subgraph output target",
-        target: "missing or invalid target input",
-        self: "self-target connection",
-        unmapped: "wire has no valid output mapping",
-      };
-      return `${reasons[problem.kind] ?? "unsafe wire"}${where}${id}`;
+  // Surviving outputs keep their wires untouched, so their targets (reroutes,
+  // subgraphs, anything else) don't matter. Only a wire on an output that is
+  // about to be removed, or one with no valid slot, can block a change.
+  const preflightWires = (oldOutputs, wires, oldToNew, mayDrop, dropSlots) => {
+    let last = -1;
+    for (const [oldSlot] of [...oldToNew].sort((x, y) => x[0] - y[0])) {
+      if (oldToNew.get(oldSlot) < last) return "outputs would be reordered";
+      last = oldToNew.get(oldSlot);
     }
-    for (const wire of snapshot.wires) {
-      const mapped = oldToNew.has(wire.oldSlot);
-      if (
-        !mapped &&
-        (unresolvedWire ||
-          (!dropSlots.has(wire.oldSlot) &&
-            (preserveSize || fixedLayout || structuralEdit || !hasSynced)))
-      ) {
-        return `cannot map required wire ${String(wire.id)} from output slot ${wire.oldSlot}`;
+    for (const wire of wires) {
+      if (!Number.isInteger(wire.slot) || wire.slot < 0 || wire.slot >= oldOutputs.length) {
+        return `wire has no valid output mapping (link ${String(wire.id)})`;
       }
-      const input = targetInputInfo(wire.targetNode, wire.targetSlot).input;
-      if (!input) return `target input is missing for link ${String(wire.id)}`;
-      const occupied = input.link;
-      if (occupied != null) {
-        const occupiedId = occupied?.id ?? occupied;
-        const sameWire =
-          occupied === wire.link ||
-          (typeof occupied !== "object" && sameNodeId(occupiedId, wire.id ?? wire.link?.id));
-        if (!sameWire) return `target input is occupied for link ${String(wire.id)}`;
-      }
-      if (willRebuild && wire.id != null) {
-        let collision = false;
-        eachLink(node.graph?.links, (link, key) => {
-          if (link !== wire.link && sameNodeId(link?.id ?? key, wire.id)) collision = true;
-        });
-        if (collision) return `requested link ID ${String(wire.id)} is already in use`;
+    }
+    for (const old of oldOutputs) {
+      if (oldToNew.has(old.slot)) continue;
+      const wired =
+        wires.some((wire) => wire.slot === old.slot) ||
+        !!node.isOutputConnected?.(old.slot) ||
+        (old.ref?.links?.length ?? 0) > 0;
+      if (wired && (unresolvedWire || (!dropSlots.has(old.slot) && !mayDrop))) {
+        return `cannot map required wire from output slot ${old.slot}`;
       }
     }
     return null;
   };
 
-  const verifyRestoredWire = (wire, newSlot, restored) => {
-    if (!restored) throw new Error(`core could not restore link ${String(wire.id)}`);
-    const restoredId = (typeof restored === "object" ? restored.id : restored) ?? wire.id;
-    let stored = null;
-    eachLink(node.graph?.links, (link, key) => {
-      if (sameNodeId(link?.id ?? key, restoredId)) stored = link;
+  // LiteGraph can only append outputs, so append, shift the wires at and after
+  // `index` up by one, then move the new slot into place.
+  const insertOutput = (index, { name, type, label }) => {
+    const end = node.outputs.length;
+    node.addOutput(name, type ?? "STRING", { label });
+    if (node.outputs.length !== end + 1) throw new Error(`core could not add output ${name}`);
+    if (index >= end) return;
+    const wires = outgoingWires();
+    for (let slot = end - 1; slot >= index; slot--) {
+      for (const wire of wires) {
+        if (wire.slot === slot) wire.link.origin_slot = slot + 1;
+      }
+    }
+    const [added] = node.outputs.splice(end, 1);
+    node.outputs.splice(index, 0, added);
+  };
+
+  // Change only what differs: remove outputs that disappear (core shifts the
+  // later wires down) and insert the new ones. Undone if core throws.
+  const rebuildOutputs = (desired, oldOutputs, matches, oldToNew) => {
+    const undo = [];
+    try {
+      for (let slot = oldOutputs.length - 1; slot >= 0; slot--) {
+        if (oldToNew.has(slot)) continue;
+        const dropped = outgoingWires()
+          .filter((wire) => wire.slot === slot)
+          .map(({ id, link }) => ({
+            id,
+            targetId: link.target_id,
+            targetSlot: link.target_slot,
+            parentId: link.parentId,
+          }));
+        node.removeOutput(slot);
+        undo.push(() => {
+          insertOutput(slot, oldOutputs[slot]);
+          for (const wire of dropped) {
+            const target = node.graph?.getNodeById?.(wire.targetId);
+            if (target) node.connect(slot, target, wire.targetSlot, wire.parentId, { requestedId: wire.id });
+          }
+        });
+      }
+      for (let i = 0; i < desired.length; i++) {
+        if (matches[i] >= 0) continue;
+        insertOutput(i, desired[i]);
+        undo.push(() => node.removeOutput(i));
+      }
+    } catch (error) {
+      for (const step of undo.reverse()) step();
+      throw error;
+    }
+    node.outputs.forEach((out, i) => {
+      if ("slot_index" in out) out.slot_index = i;
     });
-    const actual = stored ?? (typeof restored === "object" ? restored : null);
-    if (!actual) throw new Error(`could not verify restored link ${String(wire.id)}`);
-    if (wire.id != null && actual.id != null && !sameNodeId(actual.id, wire.id)) {
-      throw new Error(`link ${String(wire.id)} was restored with a different ID`);
-    }
-    const originSlot = actual.origin_slot ?? actual.originSlot;
-    const targetId = actual.target_id ?? actual.targetId;
-    const targetSlot = actual.target_slot ?? actual.targetSlot;
-    if (originSlot == null || originSlot !== newSlot) {
-      throw new Error(`link ${String(wire.id)} was restored at the wrong output slot`);
-    }
-    const expectedTarget = targetInputInfo(wire.targetNode, wire.targetSlot);
-    const targetMatches = targetSlot != null && (
-      targetSlot === wire.targetSlot ||
-      (expectedTarget.index != null && targetSlot === expectedTarget.index)
-    );
-    if (!targetMatches) {
-      throw new Error(`link ${String(wire.id)} was restored at the wrong target slot`);
-    }
-    if (targetId != null && !sameNodeId(targetId, wire.targetId ?? wire.targetNode.id)) {
-      throw new Error(`link ${String(wire.id)} was restored to the wrong target`);
-    }
-  };
-  const rebuildOutputs = (desired, oldOutputs, oldInfo, matches, oldToNew, outgoing, onMutation = () => {}) => {
-    const surviving = outgoing.filter((wire) => oldToNew.has(wire.oldSlot));
-    if (
-      (outgoing.length && typeof node.disconnectOutput !== "function") ||
-      (surviving.length && typeof node.connect !== "function")
-    ) {
-      return false;
-    }
-
-    onMutation();
-    // Snapshot above is authoritative: core removeOutput() adjusts origin_slot
-    // values, so no old slot index is consulted after this point.
-    const connectedSlots = new Set(outgoing.map((wire) => wire.oldSlot));
-    if (typeof node.disconnectOutput === "function") {
-      for (const old of oldOutputs) {
-        if (connectedSlots.has(old.slot) || node.isOutputConnected?.(old.slot)) {
-          node.disconnectOutput(old.slot);
-        }
-      }
-    }
-    if (typeof node.removeOutput === "function") {
-      for (let slot = oldOutputs.length - 1; slot >= 0; slot--) node.removeOutput(slot);
-    }
-    if (!Array.isArray(node.outputs)) node.outputs = [];
-    else node.outputs.length = 0;
-
-    for (let i = 0; i < desired.length; i++) {
-      const oldIndex = matches[i];
-      let out;
-      if (oldIndex >= 0) {
-        out = oldOutputs[oldIndex].ref;
-        if (out) node.outputs.push(out);
-      } else if (typeof node.addOutput === "function") {
-        const added = node.addOutput(desired[i].name, "STRING", { label: desired[i].label });
-        out = added ?? node.outputs[node.outputs.length - 1];
-        if (out && !node.outputs.includes(out)) node.outputs.push(out);
-      }
-      if (!out) {
-        out = { name: desired[i].name, label: desired[i].label, type: "STRING" };
-        node.outputs.push(out);
-      }
-      out.name = desired[i].name;
-      out.label = desired[i].label;
-    }
-    while (node.outputs.length < desired.length) {
-      const i = node.outputs.length;
-      node.outputs.push({ name: desired[i].name, label: desired[i].label, type: "STRING" });
-    }
-    node.outputs.length = desired.length;
-    for (let i = 0; i < node.outputs.length; i++) {
-      const out = node.outputs[i];
-      if (out && "slot_index" in out) out.slot_index = i;
-    }
-
-    for (const wire of outgoing) {
-      const newSlot = oldToNew.get(wire.oldSlot);
-      if (newSlot === undefined) continue; // identity did not survive
-      if (
-        !wire.targetNode ||
-        wire.targetNode === node ||
-        sameNodeId(wire.targetId, node.id) ||
-        !targetInputInfo(wire.targetNode, wire.targetSlot).input
-      ) {
-        throw new Error(`cannot restore link ${String(wire.id)}: target is missing or invalid`);
-      }
-      const options = wire.id == null ? undefined : { requestedId: wire.id };
-      const restored = node.connect(newSlot, wire.targetNode, wire.targetSlot, undefined, options);
-      verifyRestoredWire(wire, newSlot, restored);
-    }
-    return true;
+    node.graph?.incrementVersion?.();
   };
 
-  const rollbackOutputs = (oldOutputs, outgoing) => {
-    if (
-      typeof node.disconnectOutput !== "function" ||
-      typeof node.removeOutput !== "function" ||
-      typeof node.addOutput !== "function" ||
-      (outgoing.length > 0 && typeof node.connect !== "function")
-    ) {
-      throw new Error("core output rollback APIs are unavailable");
+  // Titles saved in the output labels ("2-bob" -> "bob"), used on workflow load.
+  const savedTitles = (oldOutputs, n, fixedLayout) => {
+    const result = titles.slice();
+    for (let i = 0; i < Math.min(n, oldOutputs.length); i++) {
+      const old = oldOutputs[i];
+      const concat = fixedLayout
+        ? old.slot >= MAX_PANELS
+        : !PANEL_NAMES.includes(old.name) && (old.meta?.kind === "concat" || isConcatName(old.name));
+      if (!old.ref || concat) continue;
+      const label = old.label || old.name;
+      if (typeof label === "string" && label) result[i] = label.replace(/^\d+-/, "");
     }
-    const currentCount = node.outputs?.length ?? 0;
-    for (let slot = currentCount - 1; slot >= 0; slot--) {
-      let connected = false;
-      try {
-        connected = !!node.isOutputConnected?.(slot);
-      } catch {}
-      if (connected || typeof node.isOutputConnected !== "function") node.disconnectOutput(slot);
-    }
-    for (let slot = currentCount - 1; slot >= 0; slot--) node.removeOutput(slot);
-    for (const old of oldOutputs) {
-      node.addOutput(old.name, old.type ?? "STRING", { label: old.label });
-    }
-    if (node.outputs?.length !== oldOutputs.length) {
-      throw new Error("core could not restore the previous output layout");
-    }
-    for (const wire of outgoing) {
-      if (
-        !wire.targetNode ||
-        wire.targetNode === node ||
-        sameNodeId(wire.targetId, node.id) ||
-        !Number.isInteger(wire.oldSlot) ||
-        !targetInputInfo(wire.targetNode, wire.targetSlot).input
-      ) {
-        throw new Error(`cannot rollback link ${String(wire.id)}`);
-      }
-      const options = wire.id == null ? undefined : { requestedId: wire.id };
-      const restored = node.connect(wire.oldSlot, wire.targetNode, wire.targetSlot, undefined, options);
-      verifyRestoredWire(wire, wire.oldSlot, restored);
-    }
-    return true;
+    return result;
   };
+  // Panel visibility, titles, badges and toggles. Never touches outputs or wires.
+  const showPanels = (n, desiredTitles) => {
+    firstEditor.setPanelsLabel(`${n} panel${n === 1 ? "" : "s"}`);
+    textWidgets.forEach((widget, i) => setPanelVisible(widget, i < n));
+    editors.forEach((editor, i) => {
+      if (!editor) return;
+      if (i < n && editor.currentTitle !== desiredTitles[i]) editor.setPanelTitleValue?.(desiredTitles[i]);
+      if (editor.renderLinkBadges) editor.renderLinkBadges();
+    });
+    wildWidgets.forEach((w, i) => {
+      if (w && editors[i]) editors[i].setWildcardValue(w.value === true);
+    });
+    collapseWidgets.forEach((w, i) => {
+      if (w && editors[i]) editors[i].setCollapsed(w.value === true);
+    });
+    syncConnections();
+  };
+
   const syncPanels = (opts) => {
     const preserveSize = !!opts?.preserveSize;
     const editState = {
@@ -988,13 +800,11 @@ function setupPanelsNode(node) {
       wildValues: wildWidgets.map((widget) => widget?.value),
       collapseValues: collapseWidgets.map((widget) => widget?.value),
       editorTitles: editors.map((editor) => editor?.currentTitle),
+      editorStyles: editors.map((editor) => editor?.getStyle?.()),
       editorFontSizes: editors.map((editor) => editor?.fontSize),
       size: validSize(node.size) ? [node.size[0], node.size[1]] : null,
     };
     let commitStarted = false;
-    let rebuildAttempted = false;
-    let rebuildOldOutputs = null;
-    let rebuildOutgoing = null;
     const restoreEditState = () => {
       links = clonePairs(editState.links);
       if (linksWidget) linksWidget.value = editState.rawLinks;
@@ -1024,30 +834,25 @@ function setupPanelsNode(node) {
         const title = editState.editorTitles[i];
         editor.setPanelTitleValue?.(title);
         editor.currentTitle = title;
+        editor.applyStyle?.(editState.editorStyles[i]);
         const fontSize = editState.editorFontSizes[i];
         editor.setFontSize?.(fontSize, false);
         editor.fontSize = fontSize;
       });
       if (editState.size && !sameSize(node.size, editState.size)) node.setSize?.(editState.size);
     };
+    // Set during a workflow load so that an abort still shows the saved state.
+    let savedState = null;
     const abort = (message, error) => {
-      let rollbackError = null;
-      if (commitStarted) {
-        if (rebuildAttempted) {
-          try {
-            rollbackOutputs(rebuildOldOutputs, rebuildOutgoing);
-          } catch (err) {
-            rollbackError = err;
-          }
-        }
-        restoreEditState();
+      if (commitStarted) restoreEditState();
+      if (savedState) {
+        if (savedState.links) links = clonePairs(savedState.links);
+        titles.splice(0, titles.length, ...savedState.titles);
+        lastCount = savedState.count;
+        showPanels(savedState.count, savedState.titles);
       }
-      const suffix = commitStarted
-        ? rollbackError
-          ? "; core rollback failed"
-          : "; prior state was restored"
-        : "; no changes were made";
-      warnVisible(`${message}${suffix}`, rollbackError ?? error);
+      const suffix = commitStarted ? "; prior state was restored" : "; no changes were made";
+      warnVisible(`${message}${suffix}`, error);
       return false;
     };
     const finalizeWireAbort = (count) => {
@@ -1079,6 +884,15 @@ function setupPanelsNode(node) {
       const nextSource = opts?.nextLinks !== undefined ? opts.nextLinks : linksWidget?.value;
       const nextLinks = readLinks(nextSource, nextCount);
       if (nextLinks === null) {
+        if (preserveSize) {
+          const outs = (node.outputs ?? []).map((out, slot) => ({
+            slot, ref: out, name: out?.name, label: out?.label, meta: outputMeta[slot] ?? null,
+          }));
+          const fixed =
+            outs.length === fixedOutputNames.length &&
+            outs.every((old, slot) => old.name === fixedOutputNames[slot]);
+          savedState = { count: nextCount, links: null, titles: savedTitles(outs, nextCount, fixed) };
+        }
         // A malformed reload leaves wire identity unresolved; later edits must
         // not use stale in-memory pairs to drop a connected output.
         finalizeWireAbort(nextCount);
@@ -1096,8 +910,7 @@ function setupPanelsNode(node) {
         type: out?.type,
         meta: outputMeta[slot] ?? null,
       }));
-      const snapshot = snapshotOutgoing(oldOutputs);
-      const outgoing = snapshot.wires;
+      const wires = outgoingWires();
       // Only the exact declared 10+10 schema has fixed concat identities. For
       // that layout, fixed slot 10+k denotes old valid normalized pair k.
       const fixedLayout =
@@ -1106,25 +919,13 @@ function setupPanelsNode(node) {
 
       // Saved panel labels supply titles for a configure without touching the
       // editors until the complete wire plan has passed preflight.
-      const baseTitles = titles.slice();
-      if (!hasSynced || preserveSize) {
-        for (let i = 0; i < Math.min(n, oldOutputs.length); i++) {
-          const old = oldOutputs[i];
-          const namedPanel = PANEL_NAMES.includes(old.name);
-          const concat = fixedLayout
-            ? old.slot >= MAX_PANELS
-            : !namedPanel && (old.meta?.kind === "concat" || isConcatName(old.name));
-          if (!old.ref || concat || PANEL_NAMES.includes(old.name)) {
-            if (!old.ref || concat) continue;
-          }
-          const label = old.label || old.name;
-          if (typeof label === "string" && label) baseTitles[i] = label.replace(/^\d+-/, "");
-        }
-      }
+      const baseTitles =
+        !hasSynced || preserveSize ? savedTitles(oldOutputs, n, fixedLayout) : titles.slice();
       const desiredTitles = Array.from(
         { length: MAX_PANELS },
         (_, i) => opts?.titles?.[i] ?? baseTitles[i] ?? PANEL_NAMES[i]
       );
+      if (preserveSize) savedState = { count: n, links: nextLinks, titles: desiredTitles };
       const desired = [];
       for (let i = 0; i < n; i++) {
         desired.push({ kind: "panel", name: PANEL_NAMES[i], label: panelLabel(i, desiredTitles), pair: null });
@@ -1180,11 +981,14 @@ function setupPanelsNode(node) {
           }
         }
       }
-      if (compactConflicts.size && outgoing.length) {
-        finalizeWireAbort(n);
-        return abort("cannot sync panels: conflicting compact output identities");
-      }
-
+      // Closing panel r moves every later panel, and its wires, up by one.
+      const r = opts?.removedPanel;
+      const closing = Number.isInteger(r);
+      const oldPanelName = (i) => PANEL_NAMES[closing && i >= r ? i + 1 : i];
+      const newPair = (pair) => {
+        if (!pair || !closing) return pair;
+        return pair.includes(r) ? null : pair.map((x) => (x > r ? x - 1 : x));
+      };
       const used = new Set();
       const matches = new Array(desired.length).fill(-1);
       const oldToNew = new Map();
@@ -1192,17 +996,18 @@ function setupPanelsNode(node) {
         const wanted = desired[i];
         let oldIndex = -1;
         if (wanted.kind === "panel") {
+          const name = oldPanelName(i);
           oldIndex = oldOutputs.findIndex(
             (old, slot) =>
               !used.has(slot) &&
               !oldInfo[slot].concat &&
-              (old.name === wanted.name || (old.name == null && old.meta?.name === wanted.name))
+              (old.name === name || (old.name == null && old.meta?.name === name))
           );
         } else {
           // Concat names are slot labels, never identity. Pair order is significant.
           oldIndex = oldOutputs.findIndex((old, slot) => {
             if (used.has(slot) || !oldInfo[slot].concat) return false;
-            const pair = oldInfo[slot].pair;
+            const pair = newPair(oldInfo[slot].pair);
             return pair && samePair(pair, wanted.pair);
           });
           if (oldIndex < 0 && !fixedLayout) {
@@ -1228,16 +1033,16 @@ function setupPanelsNode(node) {
           return !fixedLayout && oldOutputs[i].label === desired[i].label;
         });
       const willRebuild = !layoutMatches;
-      if (willRebuild && outgoing.length) {
-        const missingRollbackApi =
-          typeof node.disconnectOutput !== "function" ||
-          typeof node.removeOutput !== "function" ||
-          typeof node.addOutput !== "function" ||
-          typeof node.connect !== "function";
-        if (missingRollbackApi) {
-          finalizeWireAbort(n);
-          return abort("cannot safely rebuild outputs without core rollback APIs");
-        }
+      if (willRebuild && compactConflicts.size && wires.length) {
+        finalizeWireAbort(n);
+        return abort("cannot sync panels: conflicting compact output identities");
+      }
+      if (
+        willRebuild &&
+        (typeof node.removeOutput !== "function" || typeof node.addOutput !== "function")
+      ) {
+        finalizeWireAbort(n);
+        return abort("cannot change outputs without core output APIs");
       }
       const dropSlots = new Set();
       if (opts?.dropPairs) {
@@ -1250,17 +1055,19 @@ function setupPanelsNode(node) {
           if (drop) dropSlots.add(old.slot);
         }
       }
-      const wireProblem = preflightWires(
-        snapshot,
-        oldToNew,
-        preserveSize,
-        fixedLayout,
-        willRebuild,
-        !!opts?.structuralEdit,
-        dropSlots
-      );
+      const wireProblem = willRebuild
+        ? preflightWires(
+            oldOutputs,
+            wires,
+            oldToNew,
+            // on load, on an explicit edit and before the first sync, never lose a wire
+            !(preserveSize || fixedLayout || !!opts?.structuralEdit || !hasSynced),
+            dropSlots
+          )
+        : null;
       if (wireProblem) {
-        finalizeWireAbort(n);
+        // A refused edit changes nothing, so it must not block later edits.
+        if (!opts?.structuralEdit) finalizeWireAbort(n);
         return abort(`cannot sync panels: ${wireProblem}`);
       }
 
@@ -1282,15 +1089,7 @@ function setupPanelsNode(node) {
         const hadOwnExpand = Object.prototype.hasOwnProperty.call(node, "expandToFitContent");
         if (preserveSize && typeof expand === "function") node.expandToFitContent = () => {};
         try {
-          if (
-            !rebuildOutputs(desired, oldOutputs, oldInfo, matches, oldToNew, outgoing, () => {
-              rebuildAttempted = true;
-              rebuildOldOutputs = oldOutputs;
-              rebuildOutgoing = outgoing;
-            })
-          ) {
-            return abort("cannot rebuild outputs without required core APIs");
-          }
+          rebuildOutputs(desired, oldOutputs, matches, oldToNew);
         } finally {
           if (preserveSize && typeof expand === "function") {
             if (hadOwnExpand) node.expandToFitContent = expand;
@@ -1300,8 +1099,6 @@ function setupPanelsNode(node) {
         }
       }
 
-      firstEditor.setPanelsLabel(`${n} panel${n === 1 ? "" : "s"}`);
-      textWidgets.forEach((widget, i) => setPanelVisible(widget, i < n));
       for (let i = 0; i < desired.length && i < node.outputs.length; i++) {
         const out = node.outputs[i];
         if (out) {
@@ -1315,18 +1112,7 @@ function setupPanelsNode(node) {
         label: item.label,
         pair: item.pair ? [...item.pair] : null,
       }));
-      editors.forEach((editor, i) => {
-        if (!editor) return;
-        if (i < n && editor.currentTitle !== desiredTitles[i]) editor.setPanelTitleValue?.(desiredTitles[i]);
-        if (editor.renderLinkBadges) editor.renderLinkBadges();
-      });
-      wildWidgets.forEach((w, i) => {
-        if (w && editors[i]) editors[i].setWildcardValue(w.value === true);
-      });
-      collapseWidgets.forEach((w, i) => {
-        if (w && editors[i]) editors[i].setCollapsed(w.value === true);
-      });
-      syncConnections();
+      showPanels(n, desiredTitles);
 
       if (preserveSize) {
         initialized = true;
@@ -1351,9 +1137,6 @@ function setupPanelsNode(node) {
       unresolvedWire = false;
       node.setDirtyCanvas?.(true, true);
       node.graph?.change?.();
-      rebuildAttempted = false;
-      rebuildOldOutputs = null;
-      rebuildOutgoing = null;
       try {
         opts?.afterCommit?.();
       } catch (err) {
@@ -1500,10 +1283,10 @@ function setupPanelsNode(node) {
         return false;
       }
     }
-    // Concat slots are affected too: their pairs, labels, and positions can all
-    // change when a panel is removed. Check before mutating any panel or link data.
-    const outputCount = Math.max(n + links.length, node.outputs?.length ?? 0);
-    for (let j = i; j < outputCount; j++) {
+    // Wires on later outputs move with their text. Only a wire that closing
+    // would delete blocks it: this panel's own, or a concat that uses it.
+    const removed = [i, ...links.flatMap((pair, k) => (pair.includes(i) ? [n + k] : []))];
+    for (const j of removed) {
       if (outputConnected(j)) {
         warnVisible(`cannot close panel ${i + 1}: output slot ${j + 1} is connected`);
         return false;
@@ -1527,6 +1310,11 @@ function setupPanelsNode(node) {
           collapseWidgets[j].value = collapseWidgets[j + 1].value;
         }
       }
+      // styles move up with their text; the slot left empty goes back to defaults
+      for (let j = i; j < n - 1; j++) {
+        editors[j]?.applyStyle?.(editors[j + 1]?.getStyle?.());
+      }
+      editors[n - 1]?.applyStyle?.();
       setTextValue(n - 1, "");
       if (wildWidgets[n - 1]) wildWidgets[n - 1].value = false;
       if (collapseWidgets[n - 1]) collapseWidgets[n - 1].value = false;
@@ -1540,6 +1328,7 @@ function setupPanelsNode(node) {
         titles: nextTitles,
         saveLinks: true,
         structuralEdit: true,
+        removedPanel: i,
         beforeCommit,
       });
     } catch (err) {
@@ -1548,6 +1337,16 @@ function setupPanelsNode(node) {
     }
   };
 
+  // A title no other panel has, so concat labels stay distinct. An untitled
+  // panel's copy just gets the new slot's default name.
+  const copyTitle = (i, n) => {
+    const source = titles[i] ?? PANEL_NAMES[i];
+    const taken = new Set(titles.slice(0, n));
+    if (source === PANEL_NAMES[i] && !taken.has(PANEL_NAMES[n])) return PANEL_NAMES[n];
+    let title = `${source} copy`;
+    for (let k = 2; taken.has(title); k++) title = `${source} copy ${k}`;
+    return title;
+  };
   const duplicatePanel = (i) => {
     noteMalformedRawLinks();
     const n = getCount();
@@ -1562,13 +1361,15 @@ function setupPanelsNode(node) {
       return rejectMalformedLinks("cannot duplicate panel: malformed raw links data");
     }
     const nextTitles = titles.slice();
-    nextTitles[n] = titles[i] ?? PANEL_NAMES[i];
+    nextTitles[n] = copyTitle(i, n);
     const fontSize = editors[i]?.fontSize;
+    const style = editors[i]?.getStyle?.();
     const beforeCommit = () => {
       setTextValue(n, textWidgets[i].value);
       if (wildWidgets[n]) wildWidgets[n].value = wildWidgets[i] ? wildWidgets[i].value : false;
       if (collapseWidgets[n]) collapseWidgets[n].value = collapseWidgets[i] ? collapseWidgets[i].value : false;
-      // The new panel starts life with the origin panel's font size.
+      // The new panel starts life looking like the origin panel.
+      if (style) editors[n]?.applyStyle?.(style);
       if (editors[n] && editors[i]) editors[n].setFontSize?.(fontSize, false);
     };
     try {
