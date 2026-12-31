@@ -22,6 +22,13 @@ function check(name, fn) {
 
 function storageFor(map, failKeys = []) {
   return {
+    // Browser localStorage exposes length/key() too; pruneOrphanPrefKeys enumerates.
+    get length() {
+      return map.size;
+    },
+    key(index) {
+      return [...map.keys()][index] ?? null;
+    },
     getItem(key) {
       return map.has(key) ? map.get(key) : null;
     },
@@ -52,7 +59,7 @@ function editorFor(map, failKeys = []) {
     executableEditorSource +
       `\nglobalThis.__editorTest = {
         MagikTextEditor, makeUiScaleController, stripComments, highlight, saveCards,
-        reloadCardsFromStorage, readCardsSnapshot,
+        reloadCardsFromStorage, readCardsSnapshot, pruneOrphanPrefKeys,
         getCards: () => cards, getCardsMeta: () => cardsMeta, getCardsNotice: () => cardsNotice,
         CARDS_KEY, CARDS_REVISION_KEY, CARDS_EVENT, CARDS_RELOAD_EVENT, CARDS_ERROR_EVENT,
       };`,
@@ -235,6 +242,80 @@ check("document-level fallback move tracking turns an outside release into a dra
     fire(destination, "pointerup", { pointerId: 7, clientX: 20, clientY: 20 });
     assert.deepEqual(calls.add, [[0, 2]]);
     assert.deepEqual(calls.remove, []);
+  } finally {
+    harness.dom.window.close();
+  }
+});
+
+check("a far release that never delivered a move cancels instead of adding", () => {
+  // NF-A (2026-12-31): a slip-click must not create a concat link.
+  const harness = editorFor(new Map());
+  const { editor, linked, destination, calls } = badgeHarness(harness);
+  try {
+    fire(linked, "pointerdown", { button: 0, pointerId: 1, clientX: 0, clientY: 0 });
+    fire(destination, "pointerup", { pointerId: 1, clientX: 5, clientY: 5 });
+    assert.deepEqual(calls.add, []);
+    assert.deepEqual(calls.remove, []);
+    assert.equal(editor.activeBadgeDrag, null);
+  } finally {
+    harness.dom.window.close();
+  }
+});
+
+check("resize drag is owned by one pointer and cancel rolls the height back", () => {
+  // NF-B (2026-12-31): the resize handle mirrors the badge pointer rules.
+  const harness = editorFor(new Map());
+  const editor = newEditor(harness);
+  try {
+    const start = editor.height;
+    fire(editor.handle, "pointerdown", { button: 0, pointerId: 1, clientY: 0 });
+    fire(editor.handle, "pointermove", { pointerId: 2, clientY: 100 });
+    assert.equal(editor.height, start, "second pointer must not resize");
+    fire(editor.handle, "pointermove", { pointerId: 1, clientY: 100 });
+    assert.ok(editor.height > start, "owner pointer resizes");
+    fire(editor.handle, "pointerup", { pointerId: 2, clientY: 150 });
+    assert.ok(editor.activeResizeDrag, "second pointer cannot end the drag");
+    fire(editor.handle, "pointercancel", { pointerId: 1 });
+    assert.equal(editor.activeResizeDrag, null);
+    assert.equal(editor.height, start, "cancel rolls the height back");
+  } finally {
+    harness.dom.window.close();
+  }
+});
+
+check("orphan preference keys are pruned and live ids are kept", () => {
+  // NF-C (2026-12-31): a recycled node id must not inherit a dead node's styles.
+  const map = new Map([
+    ["magik-text.font.7.text", "37"],
+    ["magik-text.height.7.text", "500"],
+    ["magik-text.font.9.text", "20"],
+    ["magik-text.cards.v1", "[]"],
+  ]);
+  const harness = editorFor(map);
+  try {
+    harness.api.pruneOrphanPrefKeys(new Set(["9"]));
+    assert.ok(!map.has("magik-text.font.7.text"), "dead id pruned");
+    assert.ok(!map.has("magik-text.height.7.text"), "all panel keys pruned");
+    assert.ok(map.has("magik-text.font.9.text"), "live id kept");
+    assert.ok(map.has("magik-text.cards.v1"), "unrelated keys untouched");
+  } finally {
+    harness.dom.window.close();
+  }
+});
+
+check("a storage event reloads cards written by another tab", () => {
+  // PST-2 (2026-12-31): exercise the listener, not a manual reload() call.
+  const map = new Map();
+  const harness = editorFor(map);
+  newEditor(harness); // the storage listener is registered by the editor
+  try {
+    map.set(harness.api.CARDS_KEY, JSON.stringify([{ name: "b1", text: "from tab B" }]));
+    const event = new harness.dom.window.Event("storage", { bubbles: false });
+    Object.defineProperty(event, "key", { value: harness.api.CARDS_KEY });
+    harness.dom.window.dispatchEvent(event);
+    const cards = harness.api.getCards();
+    assert.equal(cards.length, 1);
+    assert.equal(cards[0].text, "from tab B");
   } finally {
     harness.dom.window.close();
   }

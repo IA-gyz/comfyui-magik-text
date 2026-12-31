@@ -686,6 +686,25 @@ function saveCards(nextCards = cards, options = {}) {
   return false;
 }
 
+// Per-panel style preferences live in localStorage under node-id keys. Since
+// ComfyUI reuses node ids, keys left behind by deleted nodes would silently
+// style a new node that gets the same id. Prune the orphans for this graph.
+const PREF_KEY_RE = /^magik-text\.(font|height|align|color|spell)\.(\d+)\./;
+function pruneOrphanPrefKeys(keepIds) {
+  try {
+    const doomed = [];
+    for (let i = 0; i < localStorage.length; i++) {
+      const key = localStorage.key(i);
+      if (!key) continue;
+      const m = PREF_KEY_RE.exec(key);
+      if (m && !keepIds.has(m[2])) doomed.push(key);
+    }
+    for (const key of doomed) localStorage.removeItem(key);
+  } catch {
+    // Storage unavailable or hostile — legacy prefs stay as they are.
+  }
+}
+
 function loadUiScale() {
   try {
     const v = parseFloat(localStorage.getItem(UI_SCALE_KEY) || "");
@@ -857,6 +876,7 @@ class MagikTextEditor {
     this.cardImportMessage = "";
     this.newCardDraft = { name: "", text: "" };
     this.activeBadgeDrag = null;
+    this.activeResizeDrag = null;
 
     this.cardsRow = el("div", "magik-cards");
     this.renderCards();
@@ -882,31 +902,60 @@ class MagikTextEditor {
     this.handle = el("div", "magik-resize-handle");
     this.handle.title = "Drag to resize this panel";
     this.handle.addEventListener("pointerdown", (e) => {
+      if (e.button !== 0) return;
+      // Like badge drags, one pointer owns the resize; a second pointer (or a
+      // cancel/blur) can never drive the height with the stale startY.
+      if (this.activeResizeDrag) return;
       e.preventDefault();
       e.stopPropagation();
+      const pointerId = e.pointerId;
+      const win = this.handle.ownerDocument?.defaultView || window;
       const startY = e.clientY;
       const startH = this.height;
       this.handle.classList.add("magik-dragging");
+      let session = null;
       const move = (ev) => {
+        if (ev.pointerId !== pointerId) return;
         this.setHeight(startH + (ev.clientY - startY) / canvasScale(), false);
         if (this.onHeightChanging) this.onHeightChanging();
       };
       let ended = false;
-      const end = () => {
+      const end = (ev, commit = true) => {
         if (ended) return;
+        // Blur has no pointerId; every pointer event must match the owner.
+        if (ev && ev.pointerId !== undefined && ev.pointerId !== pointerId) return;
         ended = true;
         this.handle.classList.remove("magik-dragging");
         this.handle.removeEventListener("pointermove", move);
         this.handle.removeEventListener("pointerup", end);
+        this.handle.removeEventListener("pointercancel", onCancel);
         this.handle.removeEventListener("lostpointercapture", end);
+        document.removeEventListener("pointermove", move, true);
         document.removeEventListener("pointerup", end, true);
-        this.setHeight(this.height, true);
-        if (this.onHeightChanged) this.onHeightChanged(true);
+        document.removeEventListener("pointercancel", onCancel, true);
+        win.removeEventListener("blur", onBlur);
+        if (this.activeResizeDrag === session) this.activeResizeDrag = null;
+        if (commit) {
+          this.setHeight(this.height, true);
+          if (this.onHeightChanged) this.onHeightChanged(true);
+        } else {
+          this.setHeight(startH, true);
+          if (this.onHeightChanged) this.onHeightChanged(true);
+        }
       };
+      const onCancel = (ev) => end(ev, false);
+      const onBlur = () => end(null, false);
+      session = { cancel: () => end(null, false) };
+      // commit=false paths restore the pre-drag height (storage still holds it)
+      this.activeResizeDrag = session;
       this.handle.addEventListener("pointermove", move);
       this.handle.addEventListener("pointerup", end);
+      this.handle.addEventListener("pointercancel", onCancel);
       this.handle.addEventListener("lostpointercapture", end);
+      document.addEventListener("pointermove", move, true);
       document.addEventListener("pointerup", end, true);
+      document.addEventListener("pointercancel", onCancel, true);
+      win.addEventListener("blur", onBlur);
       try {
         this.handle.setPointerCapture(e.pointerId);
       } catch {
@@ -1297,13 +1346,19 @@ class MagikTextEditor {
           // Blur has no pointerId and is handled by cancel(); every pointer
           // event, including a second pointer's up/cancel, must match the owner.
           if (ev && ev.type !== "blur" && ev.pointerId !== pointerId) return;
-          if (ev?.type === "pointerup" && Number.isFinite(ev.clientX) && Number.isFinite(ev.clientY)) {
-            if (!dragged && Math.hypot(ev.clientX - startX, ev.clientY - startY) >= 4) {
-              dragged = true;
-              updateHover(ev);
-            }
-          }
           const complete = ev?.type === "pointerup";
+          const farRelease =
+            complete &&
+            Number.isFinite(ev.clientX) &&
+            Number.isFinite(ev.clientY) &&
+            Math.hypot(ev.clientX - startX, ev.clientY - startY) >= 4;
+          if (!dragged && farRelease) {
+            // The pointer travelled but never delivered a move event to this
+            // session. Treat it as an interrupted drag: cancel instead of
+            // guessing, so a slip-click can never create a link.
+            cleanup();
+            return;
+          }
           cleanup();
           if (!complete) return;
           if (dragged) {
@@ -1915,4 +1970,4 @@ function upgradeWidget(widget, name) {
   }
 }
 
-export { upgradeWidget, makeUiScaleController, uiScaleConfigured, stripComments };
+export { upgradeWidget, makeUiScaleController, uiScaleConfigured, stripComments, pruneOrphanPrefKeys };

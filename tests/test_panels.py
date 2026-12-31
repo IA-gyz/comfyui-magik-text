@@ -20,6 +20,14 @@ class TestClampCount(unittest.TestCase):
         self.assertEqual(clamp_count(None, 10), 1)
         self.assertEqual(clamp_count("undefined", 10), 1)
         self.assertEqual(clamp_count("4", 10), 4)
+
+    def test_nonfinite_values_do_not_raise(self):
+        # Defense in depth (P5): core validation rejects these before execute,
+        # but the helper must still never raise.
+        self.assertEqual(clamp_count(float("inf"), 10), 1)
+        self.assertEqual(clamp_count(float("-inf"), 10), 1)
+        self.assertEqual(clamp_count(float("nan"), 10), 1)
+        self.assertEqual(clamp_count("1e999", 10), 1)
         self.assertEqual(clamp_count(2.7, 10), 2)
 
 

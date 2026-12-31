@@ -94,6 +94,12 @@ class MagikTextExecuteTests(unittest.TestCase):
         self.assertEqual(out[0], "a # not a comment\n\nb")
         self.assertEqual(out[1], "")
 
+    def test_undefined_word_inside_text_survives_execution(self):
+        # B4: only the bare sentinel becomes empty; content is preserved.
+        out = self.run_node(2, text="undefined style undefined", text2="undefined")
+        self.assertEqual(out[0], "undefined style undefined")
+        self.assertEqual(out[1], "")
+
     def test_panels_beyond_count_are_empty(self):
         out = self.run_node(1, text="a", text2="hidden")
         self.assertEqual(out[1], "")
@@ -175,6 +181,12 @@ class CleanTests(unittest.TestCase):
     def test_none_and_undefined_become_empty(self):
         self.assertEqual(mt._clean(None), "")
         self.assertEqual(mt._clean("undefined"), "")
+        self.assertEqual(mt._clean("  undefined  "), "")
+
+    def test_undefined_inside_prompt_text_is_kept(self):
+        # B4: only the bare sentinel is stripped; prompt content survives.
+        self.assertEqual(mt._clean("the undefined object"), "the undefined object")
+        self.assertEqual(mt._clean("undefined, undefined"), "undefined, undefined")
 
     def test_other_strings_pass_through(self):
         self.assertEqual(mt._clean("a # b"), "a # b")

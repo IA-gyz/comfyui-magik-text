@@ -3,7 +3,7 @@
 
 import { app } from "../../scripts/app.js";
 import { panelsControls, processDynamicPrompt, setupPanelsNode } from "./magik_text_panels.js";
-import { makeUiScaleController, uiScaleConfigured, upgradeWidget } from "./magik_text_editor.js";
+import { makeUiScaleController, pruneOrphanPrefKeys, uiScaleConfigured, upgradeWidget } from "./magik_text_editor.js";
 import {
   installMagikTextPromptRemap,
   installTextWidgetSerializer,
@@ -50,6 +50,27 @@ function warnRawPrompt(error, context = {}) {
   } catch {}
 }
 
+let pruneTimer = null;
+function schedulePrefPrune() {
+  // After a quiet period following any node configure (a workflow load
+  // configures every node), drop legacy preference keys whose node id is not
+  // in the graph. Cheap to re-run, so a later recycled id is covered too.
+  if (typeof setTimeout !== "function") return;
+  clearTimeout(pruneTimer);
+  pruneTimer = setTimeout(() => {
+    try {
+      const nodes = app.graph?._nodes ?? app.graph?.nodes ?? [];
+      const keep = new Set();
+      for (const node of nodes ?? []) {
+        if (node?.id != null) keep.add(String(node.id));
+      }
+      pruneOrphanPrefKeys(keep);
+    } catch (err) {
+      console.warn("[magik-text] could not prune stale panel preferences", err);
+    }
+  }, 500);
+}
+
 app.registerExtension({
   name: "magik.text.editor",
   async beforeRegisterNodeDef(nodeType, nodeData) {
@@ -64,6 +85,7 @@ app.registerExtension({
     const onConfigure = nodeType.prototype.onConfigure;
     nodeType.prototype.onConfigure = function (...args) {
       if (onConfigure) onConfigure.apply(this, args);
+      schedulePrefPrune();
       const controls = isPanels ? panelsControls.get(this) : null;
       if (controls) {
         try {

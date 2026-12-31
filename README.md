@@ -189,6 +189,23 @@ so you can keep commenting and uncommenting freely.
 
 ## Changelog
 
+### 1.2.0
+
+- **Lexicon imports**: shared/imported lexicons can no longer freeze the tab —
+  patterns with catastrophic backtracking ((a+)+b, (a|ab)+, ...) are now refused
+  on import, entry edit, and compile (the gate is a heuristic that blocks the
+  known shapes).
+- **Badge clicks**: releasing a link badge a few pixels off its press point,
+  without ever moving, no longer creates a concat link — it cancels instead.
+- **Resize handle**: panel resizing now ignores secondary pointers and cancels
+  cleanly on touch cancellation or window focus loss, restoring the old height.
+- **Stale browser settings**: the old per-node font/height/etc. browser
+  preferences left behind by deleted nodes are cleaned up after a workflow
+  loads, so a new node never silently inherits a deleted node's look.
+- **Robustness**: a post-load size refit that gives up now logs why; `undefined`
+  is only treated as an unset-widget sentinel when it is the entire value
+  (prompt text containing the word survives).
+
 ### 1.1.0
 
 - **Workflow reload**: connected outputs no longer stop panels, titles and links

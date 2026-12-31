@@ -97,12 +97,84 @@ function weightOf(w) {
   return null;
 }
 
+const MAX_PATTERN_LENGTH = 500;
+const MAX_PATTERNS_PER_ENTRY = 20;
+
+// User-imported patterns compile verbatim and run on every Anatomy refresh,
+// so a catastrophic-backtracking pattern in a shared lexicon would freeze the
+// tab — and a stored one re-arms the freeze on every reload. Patterns are
+// therefore gated before compiling: bounded length/count, and no group that is
+// repeated unboundedly (+, *, {m,}) may itself repeat or branch at its top
+// level — the catastrophic shapes are (a+)+, (a*)*b, (a|ab)+, (\s*)*, ...
+// This is a heuristic, not a proof of safety; it blocks the known vectors.
+function patternProblem(pattern) {
+  if (pattern.length > MAX_PATTERN_LENGTH) return "pattern is too long";
+  // Blank escapes and character classes so the scanner sees only structure.
+  const body = pattern.replace(/\\./g, " ").replace(/\[[^\]]*\]/g, "C");
+  const stack = []; // group-body start, after '(' and any "?:" modifier
+  for (let i = 0; i < body.length; i++) {
+    const c = body[i];
+    if (c === "(") {
+      let s2 = i + 1;
+      if (body[s2] === "?" && body[s2 + 1] !== ")" && ":=!<".includes(body[s2 + 1] ?? "")) s2 += 2;
+      stack.push(s2);
+      continue;
+    }
+    if (c !== ")" || !stack.length) continue;
+    const start = stack.pop();
+    let j = i + 1;
+    let unbounded = body[j] === "+" || body[j] === "*";
+    if (body[j] === "{") {
+      const m = /^\{(\d+)(,(\d*))?\}/.exec(body.slice(j));
+      if (m) {
+        // {m,n} is a bounded repeat: an inner quantifier can only multiply its
+        // work polynomially. Only an open-ended {m,} repeats without limit.
+        const upper = m[2] === undefined ? null : m[3] === "" ? Infinity : Number(m[3]);
+        unbounded = upper === null || upper === Infinity;
+        j += m[0].length;
+      }
+    }
+    if (!unbounded) continue;
+    let depth = 0;
+    for (let k = start; k < i; k++) {
+      const d = body[k];
+      if (d === "(") depth++;
+      else if (d === ")") depth--;
+      else if (d === "+" || d === "*") return "nested quantifier";
+      else if (d === "{" && /^\{\d*(,\d*)?\}/.test(body.slice(k))) return "nested quantifier";
+      else if (d === "|" && depth === 0) return "alternation inside an unbounded group";
+    }
+  }
+  return null;
+}
+
+function patternsWithProblems(patterns, label, problems) {
+  if (patterns.length > MAX_PATTERNS_PER_ENTRY) {
+    problems.push(`${label}: too many patterns (max ${MAX_PATTERNS_PER_ENTRY})`);
+  }
+  for (const pattern of patterns) {
+    const problem = patternProblem(pattern);
+    if (problem) problems.push(`${label}: rejecting unsafe pattern ${JSON.stringify(pattern)} (${problem})`);
+  }
+  try {
+    for (const pattern of patterns) new RegExp(pattern);
+  } catch (e) {
+    problems.push(`${label}: invalid pattern: ${e.message}`);
+  }
+  return patterns;
+}
+
 // ---------------------------------------------------------------- compile
 function entryRegex(entry, errors) {
   const parts = [];
   const src = termsSource(entry.terms || []);
   if (src) parts.push(guard(src));
   for (const p of entry.patterns || []) {
+    const problem = patternProblem(p);
+    if (problem) {
+      errors.push({ where: entry.id, message: `unsafe pattern ${JSON.stringify(p)} rejected (${problem})` });
+      continue;
+    }
     try {
       new RegExp(p);
       parts.push(`(?:${p})`);
@@ -233,7 +305,7 @@ export function sanitizeUserLayer(input) {
     }
     out.add[id] = {
       terms: stringsWithProblems(value.terms, `add.${id}.terms`, problems),
-      patterns: stringsWithProblems(value.patterns, `add.${id}.patterns`, problems),
+      patterns: patternsWithProblems(stringsWithProblems(value.patterns, `add.${id}.patterns`, problems), `add.${id}.patterns`, problems),
     };
   }
 
@@ -268,7 +340,7 @@ export function sanitizeUserLayer(input) {
       if (entry[key] !== undefined && typeof entry[key] !== "boolean") problems.push(`entry skipped (bad ${key}): ${JSON.stringify(entry.id)}`);
     }
     const terms = stringsWithProblems(entry.terms, `entry ${entry.id}.terms`, problems);
-    const patterns = stringsWithProblems(entry.patterns, `entry ${entry.id}.patterns`, problems);
+    const patterns = patternsWithProblems(stringsWithProblems(entry.patterns, `entry ${entry.id}.patterns`, problems), `entry ${entry.id}.patterns`, problems);
     if (problems.length !== before) continue;
     ids.add(entry.id);
     out.entries.push({
@@ -538,6 +610,8 @@ export function saveUserLayerResult(storage, layer, expected, options = {}) {
   return result;
 }
 
+// Boolean convenience wrapper: returns only ok/fail. Anatomy and any caller
+// that must distinguish a conflict from a write error uses saveUserLayerResult().
 export function saveUserLayer(storage, layer, expected, options) {
   return saveUserLayerResult(storage, layer, expected, options).ok;
 }
@@ -654,6 +728,10 @@ export function addEntry(layer, entry) {
   if (weightOf(weight) === null) problems.push(`bad weight "${weight}"`);
   const terms = strings(entry && entry.terms);
   const patterns = strings(entry && entry.patterns);
+  for (const pattern of patterns) {
+    const problem = patternProblem(pattern);
+    if (problem) problems.push(`rejecting unsafe pattern ${JSON.stringify(pattern)} (${problem})`);
+  }
   if (!terms.length && !patterns.length) problems.push("add at least one term");
   if (problems.length) return { layer: next, id: null, problems };
   const slug = label.toLowerCase().replace(/[^a-z0-9]+/g, "-").replace(/^-|-$/g, "") || "entry";

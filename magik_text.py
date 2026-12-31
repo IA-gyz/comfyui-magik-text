@@ -42,11 +42,15 @@ def _clean(value):
     API-style prompt may omit a widget entirely (``None``). Both become an empty string; any
     other value is converted with ``str()`` so a non-string widget value never reaches
     ``strip_comments``.
+
+    The ``'undefined'`` guard only matches a value that is *entirely* the bare word
+    (whitespace included) — the sentinel the frontend emits for an unset widget. Prompt text
+    that merely contains the word ("the undefined object") is user content and is preserved.
     """
     if value is None:
         return ""
     if isinstance(value, str):
-        return "" if value == "undefined" else value
+        return "" if value.strip() == "undefined" else value
     return str(value)
 
 

@@ -8,7 +8,7 @@ def clamp_count(count, max_panels):
     """Clamp a (possibly messy) widget value to ``1..max_panels``."""
     try:
         n = int(count)
-    except (TypeError, ValueError):
+    except (TypeError, ValueError, OverflowError):
         return 1
     return max(1, min(max_panels, n))
 

@@ -2,7 +2,7 @@
 
 The prompt sorter is driven by data, not code. Defaults live in `web/prompt_sort_lexicon.js`;
 your changes are a small separate **user layer** (`magik-text.anatomy-lexicon.v1` in localStorage,
-same place as the cards) that is merged on top, so updates to the defaults never overwrite your terms.
+a sibling key of the cards) that is merged on top, so updates to the defaults never overwrite your terms.
 
 ## Entries
 
@@ -62,7 +62,7 @@ import { sortPrompt } from "./prompt_sort.js";
 let layer = loadUserLayer(localStorage);
 layer = addTerm(layer, "persona.subject", "courier");      // extend a shipped entry
 layer = removeTerm(layer, "atmos.location", "bay", DEFAULT_LEXICON);   // suppress a shipped term
-saveUserLayer(localStorage, layer);
+saveUserLayer(localStorage, layer);   // returns ok/fail only; for conflict details use saveUserLayerResult(...)
 const result = sortPrompt(text, compileWithUser(DEFAULT_LEXICON, layer));
 ```
 

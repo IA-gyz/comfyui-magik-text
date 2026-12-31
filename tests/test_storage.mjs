@@ -1,6 +1,7 @@
 import assert from "node:assert/strict";
 import { JSDOM } from "jsdom";
 import {
+  compileLexicon,
   emptyUserLayer,
   importUserLayer,
   loadUserLayerState,
@@ -10,6 +11,7 @@ import {
   LEXICON_KEY,
   LEXICON_REVISION_KEY,
 } from "../web/prompt_lexicon.js";
+import { DEFAULT_LEXICON } from "../web/prompt_sort_lexicon.js";
 import { createAnatomyWidget, UI_KEY } from "../web/prompt_anatomy_ui.js";
 
 let passed = 0;
@@ -264,6 +266,88 @@ check("Anatomy export preserves corrupt raw data instead of a lossy backup", () 
     assert.equal(exported, raw);
     assert.match(api.root.textContent, /Raw stored value/);
     assert.equal(importUserLayer(exported).ok, false);
+  } finally {
+    closeAnatomy(dom, api);
+  }
+});
+
+check("catastrophic-backtracking patterns are refused on import", () => {
+  // F10 (2026-12-31): hostile shared lexicons must not freeze the tab.
+  const layer = (patterns) => JSON.stringify({
+    version: 1,
+    entries: [{ id: "x", section: "other", label: "X", weight: "medium", terms: [], patterns }],
+  });
+  for (const pattern of ["(a+)+b", "(a*)*b", "(a|ab)+", "(a+){2,}", "(\\s*)*x", "x".repeat(600)]) {
+    const r = importUserLayer(layer([pattern]));
+    assert.equal(r.ok, false, `accepted ${pattern}`);
+    assert.ok(r.problems.some((problem) => /unsafe pattern|too long/.test(problem)));
+  }
+  // Benign bounded shapes stay usable.
+  for (const pattern of ["(?:cat|dog)\\b", "(\\d+px)?", "(a|ab){0,2}", "\\b\\d+(?:\\.\\d+)?s\\b"]) {
+    const r = importUserLayer(layer([pattern]));
+    assert.equal(r.ok, true, `rejected ${pattern}: ${r.problems.join("; ")}`);
+  }
+});
+
+check("the shipped lexicon compiles with the pattern gate installed", () => {
+  const result = compileLexicon(DEFAULT_LEXICON);
+  assert.deepEqual(result.errors, []);
+});
+
+check("value-key failure restores the previous revision marker", () => {
+  // PST-3 (2026-12-31): the revision is written first; if the value write then
+  // fails, the dangling marker must not strand the old snapshot as "needs repair".
+  const map = new Map();
+  const storage = storageFor(map);
+  const state = loadUserLayerState(storage);
+  const layer = layerWith("Alpha");
+  assert.equal(saveUserLayer(storage, layer, state), true);
+  const goodRevision = map.get(LEXICON_REVISION_KEY);
+  const goodRaw = map.get(LEXICON_KEY);
+  const brokenStorage = storageFor(map, [LEXICON_KEY]);
+  const stale = loadUserLayerState(brokenStorage);
+  const r = saveUserLayerResult(brokenStorage, layerWith("Beta"), stale);
+  assert.equal(r.ok, false);
+  assert.equal(map.get(LEXICON_KEY), goodRaw, "stored data intact");
+  assert.equal(map.get(LEXICON_REVISION_KEY), goodRevision, "revision restored");
+  assert.equal(loadUserLayerState(storage).valid, true, "snapshot still loads clean");
+});
+
+check("a storage event from another tab reloads the layer", () => {
+  // PST-2 (2026-12-31): dispatch the event itself, never call reload() manually.
+  const map = new Map();
+  const storage = storageFor(map);
+  const { dom, api } = anatomyFor(storage, "a cat");
+  try {
+    // "Tab B" writes a newer snapshot straight to the shared backing map.
+    const other = storageFor(map);
+    const newer = layerWith("Gamma");
+    const before = api.state().storage.revision;
+    assert.equal(saveUserLayerResult(other, newer, loadUserLayerState(other), { force: true }).ok, true);
+    const event = new dom.window.Event("storage");
+    Object.defineProperty(event, "key", { value: LEXICON_KEY });
+    dom.window.dispatchEvent(event);
+    const state = api.state();
+    assert.notEqual(state.storage.revision, before, "revision advanced via event");
+    assert.ok(JSON.stringify(api.layer()).includes("gamma"), "layer reloaded from storage");
+  } finally {
+    closeAnatomy(dom, api);
+  }
+});
+
+check("a geometry storage event reloads the layout from the other tab", () => {
+  const map = new Map();
+  const storage = storageFor(map);
+  const { dom, api } = anatomyFor(storage, "a cat");
+  try {
+    const other = storageFor(map);
+    const newer = { version: 1, x: 33, y: 44, width: 500, height: 600, srcWidth: 200, srcHeight: 300, srcOpen: true, tab: "lexicon", lexSection: "other", lexOpen: [] };
+    other.setItem(UI_KEY, JSON.stringify(newer));
+    const event = new dom.window.Event("storage");
+    Object.defineProperty(event, "key", { value: UI_KEY });
+    dom.window.dispatchEvent(event);
+    assert.equal(api.state().uiStorage.valid, true);
+    assert.equal(api.state().tab, "lexicon", "geometry tab applied from event");
   } finally {
     closeAnatomy(dom, api);
   }

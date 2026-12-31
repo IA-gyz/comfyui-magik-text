@@ -3,7 +3,7 @@
 // editor from magik_text_editor.js. Imported by magik_text.js (extension entry).
 
 import { app } from "../../scripts/app.js";
-import { makeUiScaleController, stripComments, upgradeWidget } from "./magik_text_editor.js";
+import { makeUiScaleController, upgradeWidget } from "./magik_text_editor.js";
 import { installTextWidgetSerializer } from "./magik_text_prompt.js";
 
 const MAX_PANELS = 10;
@@ -13,7 +13,7 @@ const COLLAPSE_NAMES = ["collapse", ...Array.from({ length: MAX_PANELS - 1 }, (_
 const panelsControls = new WeakMap();
 
 // Intentional reimplementation of the ComfyUI frontend's dynamic-prompt
-// processing (comfyui_frontend_package 1.59, formatUtil bundle, used by the
+// processing (comfyui_frontend_package 1.62.3, formatUtil stripComments, used by the
 // built-in Comfy.DynamicPrompts extension). Core strips comments with
 // /\/\*[\s\S]*?\*\/|\/\/.*.*/g — its `//.*` alternative matches `//` ANYWHERE
 // in a line and truncates URLs ("https://host" becomes "https:"). This version
@@ -1507,7 +1507,13 @@ function setupPanelsNode(node) {
       if (!attached) {
         // Vue mounts widget DOM on a later tick. Retry briefly instead of
         // measuring a detached floor or silently skipping the only refit.
-        if (attempts < 10) schedule();
+        if (attempts < 10) {
+          schedule();
+        } else {
+          // NF-E (2026-12-31): leaving the node at its configure-time size is a
+          // visible layout outcome — say so instead of giving up in silence.
+          console.warn("[magik-text] post-load refit gave up: panel DOM never attached; the node keeps its saved size");
+        }
         return;
       }
       if (attempts < 2) {

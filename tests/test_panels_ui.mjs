@@ -386,6 +386,21 @@ check("configure preserves restored size and post-load refit is exact and stale-
   assert.equal(node.sizeCalls.length, 1);
 });
 
+check("post-load refit shrinks an oversized node to the exact height", () => {
+  // T1' (2026-12-31): the headline F29 contract — an oversized restored node
+  // must shrink back, not only grow.
+  const node = makeNode({ count: 2, size: [300, 900], computed: [200, 450] });
+  const controls = setup(node);
+  node.size = [300, 900];
+  node.sizeCalls.length = 0;
+  controls.refitAfterLoad();
+  flushRaf();
+  assert.deepEqual(node.size, [300, 450]);
+  assert.equal(node.sizeCalls.length, 1);
+  // Width stays grow-only.
+  assert.equal(node.sizeCalls[0][0], Math.max(300, 200));
+});
+
 check("ordinary count shrink still uses exact computed height", () => {
   const node = makeNode({ count: 2, computed: [200, 500] });
   const controls = setup(node);
